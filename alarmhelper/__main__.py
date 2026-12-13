@@ -19,19 +19,34 @@ from .web import Web
 log = logging.getLogger("alarmhelper")
 
 
+async def cleanup_once(engine):
+    """Jeder Schritt für sich: eine nicht erreichbare Anlage darf die übrigen nicht verhindern."""
+    limit = time.time() - engine.cfg["retention"]["days"] * 86400
+
+    async def forget_divera():
+        engine.db.run("DELETE FROM divera_seen WHERE seen<?", limit)
+
+    async def old_files():
+        for path in engine.audio.dir.iterdir():
+            if path.suffix in (".wav", ".tmp", ".part") and path.stat().st_mtime < limit:
+                path.unlink()
+
+    # Zuerst die Ansagen: sie werden für den nächsten Alarm gebraucht.
+    for name, step in (("Ansagen vorbereiten", engine.audio.prepare),
+                       ("alte Alarme löschen", lambda: engine.delete_finished(older_than=limit)),
+                       ("verwaiste Aufnahmen löschen", engine.sweep_recordings),
+                       ("DIVERA-Merkliste kürzen", forget_divera),
+                       ("alte Dateien löschen", old_files)):
+        try:
+            await step()
+        except Exception:
+            log.exception("Aufräumen: %s fehlgeschlagen", name)
+
+
 async def cleanup(engine):
     """Löscht täglich alles, was älter als die Aufbewahrungsfrist ist."""
     while True:
-        try:
-            limit = time.time() - engine.cfg["retention"]["days"] * 86400
-            await engine.delete_finished(older_than=limit)
-            engine.db.run("DELETE FROM divera_seen WHERE seen<?", limit)
-            for path in engine.audio.dir.glob("*.wav"):
-                if path.stat().st_mtime < limit:
-                    path.unlink()
-            await engine.audio.prepare()
-        except Exception:
-            log.exception("Aufräumen fehlgeschlagen")
+        await cleanup_once(engine)
         await asyncio.sleep(86400)
 
 
@@ -84,10 +99,11 @@ def set_port(port: str):
     print(f"Port {number} gespeichert in {cfg['data_dir'] / 'config.toml'}")
 
 
-if len(sys.argv) == 3 and sys.argv[1] == "--port":
-    set_port(sys.argv[2])
-else:
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        pass
+if __name__ == "__main__":  # beim Import (Tests) darf nichts starten
+    if len(sys.argv) == 3 and sys.argv[1] == "--port":
+        set_port(sys.argv[2])
+    else:
+        try:
+            asyncio.run(main())
+        except KeyboardInterrupt:
+            pass

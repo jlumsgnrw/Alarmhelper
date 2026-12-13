@@ -214,6 +214,18 @@ Die Edge-Stimme braucht Internet, der gesprochene Text geht dabei an Microsoft. 
 - Den Alarmhelper als **zusätzlichen** Weg nutzen: Er hängt an diesem PC, der FreePBX und deinem Telefonanschluss.
 - Ein Alarm, der beim Neustart des Dienstes läuft, wird als „unterbrochen“ markiert und nicht fortgesetzt.
 
+### Was auf der FreePBX liegen bleibt
+
+**Aufnahmen** (`/var/spool/asterisk/recording`): Der Alarmhelper löscht sie selbst, sobald der Alarm beendet ist, ebenso bei Abbruch oder neu Aufsprechen. Reste nach einem Absturz räumt er beim Start und einmal täglich weg.
+
+**Ansagen** (`/var/cache/asterisk`): Asterisk speichert jede abgeholte Ansage und löscht sie **nicht** von selbst. Richte auf der FreePBX einmalig (als `root`) eine tägliche Bereinigung ein, die Dateien älter als 7 Tage entfernt:
+
+```bash
+echo '17 3 * * * asterisk find /var/cache/asterisk -maxdepth 1 -type f -name "bucket-*" -mtime +7 -delete' > /etc/cron.d/alarmhelper-cache
+```
+
+Fehlt eine Datei beim nächsten Alarm, holt Asterisk sie neu.
+
 ## 9. Fehlersuche
 
 Protokolle: `C:\ProgramData\Alarmhelper\dienst.log` und `alarmhelper.log` (PowerShell als Administrator):
@@ -232,6 +244,7 @@ Get-Content C:\ProgramData\Alarmhelper\dienst.log -Tail 30 -Encoding UTF8
 | Beim Anruf nach der Ansage aufgelegt, `Unrecognized recording error` | Ordner `/var/spool/asterisk/recording` fehlt |
 | Stimme klingt künstlich | Edge nicht erreichbar, Meldung im Protokoll. Internet prüfen, sonst Installer erneut ausführen |
 | E-Mail kommt nicht | Meldung `E-Mail konnte nicht gesendet werden` im Protokoll |
+| „… war zu alt und wurde nicht ausgelöst. Uhrzeit dieses PCs prüfen.“ | Ein DIVERA-Alarm wurde verworfen. Uhrzeit und Zeitzone in Windows prüfen und automatisch synchronisieren lassen |
 | `TOMLDecodeError` | Die Einstellungsdatei wurde von Hand falsch geändert; die Zeile steht in der Meldung |
 
 Port von Hand ändern, wenn die Weboberfläche nicht startet (Administrator-PowerShell):

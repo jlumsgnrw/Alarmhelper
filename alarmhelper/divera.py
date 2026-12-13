@@ -4,6 +4,7 @@ Das Antwortformat von GET /api/v2/alarms ist in den Hilfeseiten nicht beschriebe
 deshalb wird es hier bewusst nachsichtig gelesen.
 """
 import asyncio
+import email.utils
 import hashlib
 import hmac
 import logging
@@ -114,6 +115,8 @@ class Divera:
         self.cfg = engine.cfg["divera"]
         self.last_poll = None
         self.error = ""
+        self.notice = ""  # nicht ausgelöster Alarm; bleibt stehen, bis wieder einer ausgelöst wird
+        self.clock_offset = 0.0  # DIVERA-Zeit minus PC-Zeit
         self.poller = self.hook = None
 
     async def start(self):
@@ -155,6 +158,16 @@ class Divera:
                  for r in self.db.rows("SELECT number FROM grp WHERE divera_id=?", i)]
         return found or [str(g) for g in self.cfg["default_groups"]]
 
+    def server_time(self, date_header):
+        """Zeit laut DIVERA, damit eine falsch gehende PC-Uhr keine Alarme verwirft."""
+        try:
+            offset = email.utils.parsedate_to_datetime(date_header).timestamp() - time.time()
+        except (TypeError, ValueError):
+            return
+        if abs(offset) > 120 and abs(self.clock_offset) <= 120:
+            log.warning("Die Uhr dieses PCs weicht um %d Sekunden von DIVERA ab", -offset)
+        self.clock_offset = offset
+
     def handle(self, alarm: dict):
         """Löst für einen DIVERA-Alarm höchstens einmal aus. Liefert die Alarm-ID oder None."""
         if alarm.get("closed") or alarm.get("deleted"):
@@ -169,19 +182,23 @@ class Divera:
         self.db.run("INSERT INTO divera_seen VALUES(?,?)", key, now)
         self.db.set("divera_last_groups", ", ".join(str(i) for i in alarm.get("group") or []) or "keine")
         created = alarm.get("ts_create")
-        if created and now - float(created) > self.cfg["max_age"]:
-            log.warning("DIVERA-Alarm %s ist zu alt und wird nicht ausgelöst", alarm.get("id"))
+        if created and now + self.clock_offset - float(created) > self.cfg["max_age"]:
+            self.notice = (f"{time.strftime('%d.%m. %H:%M')}: Alarm '{alarm.get('title', '')}' war zu alt und "
+                           "wurde nicht ausgelöst. Uhrzeit dieses PCs prüfen.")
+            log.warning(self.notice)
             return None
         delay, answered = 0, None
         if self.cfg["only_unanswered"] and self.cfg["accesskey"] and alarm.get("id"):
             delay, answered = self.cfg["wait_minutes"] * 60, Answers(self, alarm["id"])
         try:
-            return self.engine.trigger(self.groups_for(alarm), "DIVERA", text=spoken_text(alarm),
-                                       delay=delay, answered=answered)
+            alarm_id = self.engine.trigger(self.groups_for(alarm), "DIVERA", text=spoken_text(alarm),
+                                           delay=delay, answered=answered)
         except ValueError as e:
-            self.error = f"Alarm '{alarm.get('title', '')}' nicht ausgelöst: {e}"
-            log.error(self.error)
+            self.notice = (f"{time.strftime('%d.%m. %H:%M')}: Alarm '{alarm.get('title', '')}' nicht ausgelöst: {e}")
+            log.error(self.notice)
             return None
+        self.notice = ""
+        return alarm_id
 
     def redact(self, error) -> str:
         """Fehlermeldungen können die URL samt Accesskey enthalten."""
@@ -215,6 +232,7 @@ class Divera:
                     async with session.get(self.cfg["url"], params={"accesskey": self.cfg["accesskey"]}) as r:
                         if r.status != 200:
                             raise ValueError(f"HTTP {r.status}")
+                        self.server_time(r.headers.get("Date"))
                         self.process_poll(await r.json(content_type=None))
                     self.last_poll, self.error = time.time(), ""
                 except asyncio.CancelledError:

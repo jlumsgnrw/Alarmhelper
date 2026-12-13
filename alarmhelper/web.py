@@ -31,9 +31,17 @@ input,textarea,button,select{font:inherit;padding:.4rem;margin:.15rem 0;box-sizi
 textarea{width:100%}button{cursor:pointer}input.wide{width:100%}
 .big{background:#b91c1c;color:#fff;border:0;border-radius:.4rem;padding:.6rem 1.4rem;font-weight:700}
 .banner{background:#fef08a;padding:.5rem 1rem}.error{background:#fecaca;padding:.5rem 1rem;border-radius:.4rem}
-.zugesagt,.divera_antwort{background:#dcfce7}.abgesagt,.nicht_erreicht{background:#fee2e2}
+.zugesagt{background:#dcfce7}.divera_antwort{background:#dbeafe}.abgesagt,.nicht_erreicht{background:#fee2e2}
 label{display:inline-block;margin-right:.8rem}
 .pick{columns:16rem;max-height:24rem;overflow:auto}.pick label{display:block}
+.badge{display:inline-block;padding:.2rem .8rem;border-radius:1rem;font-weight:700;background:#e4e4e7}
+.badge.laeuft{background:#fde68a}.badge.abgeschlossen{background:#bbf7d0}.badge.abgebrochen,.badge.unterbrochen,.badge.fehler{background:#fecaca}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr));gap:.6rem;margin:.8rem 0}
+.tile{border-radius:.5rem;padding:.6rem .8rem;background:#f4f4f5;border-left:.35rem solid #a1a1aa}
+.tile b{display:block;font-size:2.2rem;line-height:1.1}.tile.zero b{color:#a1a1aa}
+.tile.yes{border-color:#16a34a;background:#f0fdf4}.tile.no{border-color:#dc2626;background:#fef2f2}
+.tile.divera{border-color:#2563eb;background:#eff6ff}.tile.open{border-color:#d97706;background:#fffbeb}
+.tile.lost{border-color:#7f1d1d;background:#fef2f2}
 """
 
 # Gilt für alle Seiten: Rückfragen als Pop-up und nach dem Absenden an derselben Stelle bleiben.
@@ -53,10 +61,22 @@ const answer=x=>x.status==='divera_antwort'?'DIVERA: '+(x.note||'geantwortet'):(
 async function load(){
  const r=await fetch('%s'); if(!r.ok||r.redirected)return;
  const a=await r.json(), p=a.recipients||[], n=s=>p.filter(x=>x.status===s).length;
- if(!a.id){document.getElementById('sum').textContent='Noch kein Alarm.';return;}
+ const sum=document.getElementById('sum');
+ if(!a.id){sum.textContent='Noch kein Alarm.';return;}
  document.getElementById('head').textContent=new Date(a.created*1000).toLocaleString('de-DE')+' · '+a.source+' · '+a.groups;
  document.getElementById('text').textContent=a.text||'Sprachaufnahme vom Anrufer';
- document.getElementById('sum').textContent=`${S[a.status]||a.status} - kommen: ${n('zugesagt')}, kommen nicht: ${n('abgesagt')}, in DIVERA geantwortet: ${n('divera_antwort')}, nicht erreicht: ${n('nicht_erreicht')}, gesamt: ${p.length}`;
+ const make=(tag,cls,content)=>{const el=document.createElement(tag); el.className=cls; if(content!==undefined)el.textContent=content; return el;};
+ const done=['zugesagt','abgesagt','divera_antwort','nicht_erreicht','uebersprungen','abgebrochen'];
+ const tiles=make('div','tiles');
+ for(const [cls,label,value,optional] of [
+   ['yes','kommen',n('zugesagt')], ['no','kommen nicht',n('abgesagt')],
+   ['open','noch offen',a.status==='laeuft'?p.filter(x=>!done.includes(x.status)).length:0,a.status!=='laeuft'],
+   ['divera','in DIVERA geantwortet',n('divera_antwort')], ['lost','nicht erreicht',n('nicht_erreicht')],
+   ['','abgebrochen',n('abgebrochen'),true], ['','übersprungen (Testbetrieb)',n('uebersprungen'),true],
+   ['','gesamt',p.length]]){
+  if(optional&&!value)continue;
+  const t=make('div','tile '+cls+(value?'':' zero')); t.append(make('b','',value),make('span','',label)); tiles.append(t);}
+ sum.replaceChildren(make('span','badge '+a.status,S[a.status]||a.status),tiles);
  const b=document.getElementById('rows'); b.replaceChildren();
  for(const x of p){const tr=b.insertRow(); tr.className=x.status;
   const cells=[x.name]; if(x.number!==undefined)cells.push(x.number);
@@ -96,6 +116,7 @@ class Web:
         self.tasks = set()
         self.sessions = {}  # Cookie -> {"expires", "csrf", "flash"}
         self.failed_logins = 0
+        self.hashing = asyncio.Semaphore(2)
 
     def app(self):
         app = web.Application(middlewares=[self.guard], client_max_size=1024 * 1024)
@@ -191,6 +212,8 @@ class Web:
         banner = f"<div class=banner>{e(self.engine.telephony.status())}"
         if self.engine.test_only:
             banner += " &middot; TESTBETRIEB: nur Testnummern werden angerufen"
+        if session and self.divera and self.divera.notice:
+            banner += f"<br><b>DIVERA {e(self.divera.notice)}</b>"
         alert = f"<script>setTimeout(()=>alert({script_json(popup)}),50)</script>" if popup else ""
         html = (f"<!doctype html><html lang=de><meta charset=utf-8><meta name=viewport content='width=device-width'>"
                 f"<title>{e(title)} - Alarmhelper</title><style>{CSS}</style>{nav}{banner}</div>"
@@ -228,7 +251,7 @@ class Web:
                 self.db.set_password(password)
             except ValueError as err:
                 return self._login_form(request, str(err))
-        elif not self.db.check_password(password):
+        elif not await self._password_ok(password):
             self.failed_logins += 1
             await asyncio.sleep(min(self.failed_logins, 10))  # bremst Durchprobieren
             return self._login_form(request, "Falsches Passwort.")
@@ -239,6 +262,11 @@ class Web:
         response = web.Response(status=302, headers={"Location": "/"})
         response.set_cookie("session", cookie, httponly=True, samesite="Strict", max_age=SESSION_SECONDS)
         return response
+
+    async def _password_ok(self, password):
+        stored = self.db.get("password")
+        async with self.hashing:  # viele gleichzeitige Versuche dürfen die Alarmierung nicht bremsen
+            return await asyncio.to_thread(self.db.verify_password, stored, password)
 
     async def logout(self, request):
         self.sessions.pop(request.cookies.get("session", ""), None)
@@ -276,7 +304,7 @@ class Web:
 
     def _alarm_view(self, request, title, url, numbers, extra=""):
         head = "<th>Nummer" if numbers else ""
-        body = (f"<section><p id=head></p><p id=text></p><h2 id=sum></h2>{extra}</section>"
+        body = (f"<section><p id=head></p><p id=text></p><div id=sum></div>{extra}</section>"
                 f"<section><table><thead><tr><th>Name{head}<th>Rückmeldung<th>Versuche<th>Stand</thead>"
                 "<tbody id=rows></tbody></table></section>"
                 + ALARM_SCRIPT % (script_json(LABELS), script_json(STATUS_ALARM), url))
@@ -645,6 +673,8 @@ mode.addEventListener('change',show); show();
         last = self.db.get("divera_last_groups")
         if last:
             lines.append(f"Gruppen-IDs des letzten DIVERA-Alarms: {e(last)}")
+        if self.divera.notice:
+            lines.append(f"<span class=error>{e(self.divera.notice)}</span>")
         if self.divera.error:
             lines.append(f"<span class=error>{e(self.divera.error)}</span>")
         info = "".join(f"<p>{x}</p>" for x in lines)
@@ -657,7 +687,7 @@ mode.addEventListener('change',show); show();
 
     async def change_password(self, request):
         f = await request.post()
-        if not self.db.check_password(str(f.get("old", ""))):
+        if not await self._password_ok(str(f.get("old", ""))):
             raise ValueError("Das alte Passwort stimmt nicht.")
         self.db.set_password(str(f.get("new", "")))
         self.sessions.clear()

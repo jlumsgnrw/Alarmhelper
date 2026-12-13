@@ -180,8 +180,10 @@ class MenuTest(Base):
         # record_start, record_menu=1, group_first=1 #, Gruppenname, group_next=#, Bestätigung=1
         _, deleted, alarms = await self.call_in([None, "1", "1", "#", None, "#", "1"])
         self.assertEqual(len(alarms), 1)
-        self.assertTrue(alarms[0]["recording"].startswith("rec:"))
-        self.assertEqual(deleted, [])
+        # Nach dem Alarm wird die Aufnahme gelöscht.
+        self.assertEqual(len(deleted), 1)
+        self.assertTrue(deleted[0].startswith("rec:"))
+        self.assertIsNone(self.db.row("SELECT recording FROM alarm")["recording"])
 
     async def test_hangup_triggers_nothing_and_deletes_recording(self):
         self.person("A", "0170111")
@@ -518,6 +520,39 @@ class AriTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await call.read_digit(1), "1")
         self.assertEqual(self.requests[1][2]["media"], "sound:http://127.0.0.1:8080/media/tts-ab.wav")
         self.assertEqual(self.requests[-1][0], "DELETE")
+
+    async def test_silent_recording_is_deleted(self):
+        call = await self.ari.originate("0170111", 5)
+
+        def finish():
+            name = self.requests[-1][2]["name"]
+            self.ari.handle({"type": "RecordingFinished",
+                             "recording": {"name": name, "state": "done", "talking_duration": 0}})
+
+        asyncio.get_running_loop().call_later(0.05, finish)
+        self.assertIsNone(await call.record(10))
+        self.assertEqual(self.requests[-1][0], "DELETE")
+        self.assertIn("/recordings/stored/ah-", self.requests[-1][1])
+
+    async def test_sweep_keeps_running_and_foreign_recordings(self):
+        stored = [{"name": "ah-" + "a" * 32}, {"name": "ah-" + "b" * 32}, {"name": "fremd"}]
+
+        class Response:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            def raise_for_status(self):
+                pass
+
+            async def json(self):
+                return stored
+
+        self.ari.session = type("S", (), {"get": lambda _, url: Response()})()
+        self.ari.created.add("ah-" + "b" * 32)
+        self.assertEqual(await self.ari.leftover_recordings(), ["rec:ah-" + "a" * 32])
 
     async def test_busy(self):
         self.cause = 17

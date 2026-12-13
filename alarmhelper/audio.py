@@ -8,6 +8,8 @@ import asyncio
 import hashlib
 import logging
 import os
+import time
+import uuid
 import wave
 from pathlib import Path
 
@@ -26,7 +28,7 @@ ALAW = [_alaw_sample(i) for i in range(256)]
 
 
 def write_wav(path: Path, pcm: bytes):
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.tmp")
     with wave.open(str(tmp), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
@@ -42,6 +44,8 @@ class Audio:
         self.voice = cfg["tts"]["voice"]
         self.timeout = cfg["tts"]["timeout"]
         self.prompts = cfg["prompts"]
+        self.pending: dict[str, asyncio.Task] = {}  # je Text höchstens eine Erzeugung gleichzeitig
+        self.failed: dict[str, float] = {}  # wann Edge für einen Text zuletzt versagt hat
 
     async def prompt(self, key: str) -> str:
         return await self.speak(self.prompts[key])
@@ -68,15 +72,39 @@ class Audio:
         if target.exists():
             os.utime(target)
             return "file:" + target.name
+        fallback = self.dir / f"sapi-{digest}.wav"
+        if fallback.exists():
+            # Niemanden warten lassen: Ersatz sofort abspielen, Edge im Hintergrund erneut versuchen.
+            os.utime(fallback)
+            if time.monotonic() - self.failed.get(digest, -60) >= 60:
+                self._generation(digest, text)
+            return "file:" + fallback.name
+        return await asyncio.shield(self._generation(digest, text))
+
+    def _generation(self, digest: str, text: str) -> asyncio.Task:
+        task = self.pending.get(digest)
+        if not task:
+            task = self.pending[digest] = asyncio.create_task(self._generate(digest, text))
+            task.add_done_callback(lambda t: self._finished(digest, t))
+        return task
+
+    def _finished(self, digest, task):
+        self.pending.pop(digest, None)
+        if not task.cancelled() and task.exception():
+            log.error("Ansage konnte nicht erzeugt werden: %r", task.exception())
+
+    async def _generate(self, digest: str, text: str) -> str:
+        target = self.dir / f"tts-{digest}.wav"
         try:
             pcm = await asyncio.wait_for(self._edge(text), self.timeout)
         except Exception as e:
             log.warning("Edge-Stimme nicht verfügbar (%r), nutze Windows-Stimme", e)
-            # Anderer Dateiname, damit beim nächsten Mal wieder Edge versucht wird.
-            target = self.dir / f"sapi-{digest}.wav"
-            if not target.exists():
-                await self._sapi(text, target)
-            return "file:" + target.name
+            self.failed[digest] = time.monotonic()
+            # Anderer Dateiname, damit später wieder Edge versucht wird.
+            fallback = self.dir / f"sapi-{digest}.wav"
+            if not fallback.exists():
+                await self._sapi(text, fallback)
+            return "file:" + fallback.name
         write_wav(target, pcm)
         return "file:" + target.name
 
@@ -103,7 +131,7 @@ class Audio:
             "$s.SetOutputToWaveFile($env:AH_OUT, $f);"
             "$s.Speak($env:AH_TEXT); $s.Dispose()"
         )
-        tmp = target.with_suffix(".part")
+        tmp = target.with_name(f"{target.stem}.{uuid.uuid4().hex}.part")
         proc = await asyncio.create_subprocess_exec(
             "powershell", "-NoProfile", "-NonInteractive", "-Command", script,
             env={**os.environ, "AH_TEXT": text, "AH_OUT": str(tmp)})

@@ -1,5 +1,4 @@
 """Menü für Anrufer: Nachricht aufsprechen, Gruppen wählen, bestätigen."""
-import asyncio
 import logging
 
 from .telephony import Hangup
@@ -124,12 +123,12 @@ class Menu:
                     call.flush()
                     await self._say(call, "alarm_failed")
                     return False
+                # Ab hier läuft der Alarm: nichts darf mehr dazu führen, dass die Aufnahme gelöscht wird.
                 try:
                     call.flush()
                     await self._say(call, "alarm_started")
-                    await asyncio.sleep(0)
-                except Hangup:
-                    pass  # Alarm läuft bereits, Aufnahme behalten
+                except Exception:
+                    log.info("Bestätigungsansage nicht mehr abgespielt", exc_info=True)
                 return True
             if digit == "9":
                 break

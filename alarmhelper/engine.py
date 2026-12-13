@@ -85,6 +85,17 @@ class Engine:
         else:
             await self.telephony.delete_recording(media)
 
+    async def sweep_recordings(self):
+        """Löscht liegen gebliebene Aufnahmen auf der Anlage (z. B. nach einem Absturz mitten im Anruf)."""
+        leftover = getattr(self.telephony, "leftover_recordings", None)
+        if not leftover:
+            return
+        running = {r["recording"] for r in self.db.rows("SELECT recording FROM alarm WHERE status='laeuft'")}
+        for media in await leftover():
+            if media not in running:
+                await self.telephony.delete_recording(media)
+                log.info("Verwaiste Aufnahme gelöscht: %s", media)
+
     async def delete_finished(self, older_than=None) -> int:
         """Löscht alle nicht mehr laufenden Alarme (optional nur ältere als der Zeitpunkt)."""
         rows = self.db.rows("SELECT id, recording FROM alarm WHERE status!='laeuft' AND created<?",
@@ -127,6 +138,13 @@ class Engine:
             status = "fehler"
             log.exception("Alarm %s ist fehlgeschlagen", alarm_id)
         self.db.run("UPDATE alarm SET status=?, finished=? WHERE id=?", status, time.time(), alarm_id)
+        if recording:
+            # Die Aufnahme wird nur für die Anrufe gebraucht, danach sofort von der Anlage löschen.
+            try:
+                await self.delete_recording(recording)
+                self.db.run("UPDATE alarm SET recording=NULL WHERE id=?", alarm_id)
+            except Exception:
+                log.exception("Aufnahme von Alarm %s konnte nicht gelöscht werden", alarm_id)
         self.tasks.pop(alarm_id, None)
         if self.mailer:
             await self.mailer.summary(self.db.alarm_view(alarm_id))
@@ -183,8 +201,8 @@ class Engine:
                 try:
                     call.flush()
                     await call.play(await prompt("coming_ok" if digit == "1" else "not_coming_ok"))
-                except Hangup:
-                    pass
+                except Exception:  # die Antwort ist gespeichert und darf nicht mehr verloren gehen
+                    log.info("Bestätigungsansage nicht mehr abgespielt", exc_info=True)
                 return answer
             if digit is None:
                 # Eine Mailbox drückt nie eine Taste: nicht lange mit ihr reden.

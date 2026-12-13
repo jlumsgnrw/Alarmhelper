@@ -79,13 +79,17 @@ class Database:
         digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
         self.set("password", salt.hex() + ":" + digest.hex())
 
-    def check_password(self, password: str) -> bool:
-        stored = self.get("password")
+    @staticmethod
+    def verify_password(stored, password: str) -> bool:
+        """Rechenintensiv und ohne Datenbankzugriff, darf deshalb in einem eigenen Thread laufen."""
         if not stored:
             return False
         salt, digest = stored.split(":")
         actual = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1)
         return hmac.compare_digest(actual.hex(), digest)
+
+    def check_password(self, password: str) -> bool:
+        return self.verify_password(self.get("password"), password)
 
     # --- Personen und Gruppen ---
     def save_group(self, number: str, name: str, group_id=None, divera_id=""):
