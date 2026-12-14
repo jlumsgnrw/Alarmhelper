@@ -17,6 +17,7 @@ LABELS = {
     "besetzt": "besetzt, neuer Versuch folgt", "keine_antwort": "nicht abgenommen, neuer Versuch folgt",
     "ohne_antwort": "keine Taste (Mailbox?), neuer Versuch folgt", "fehler": "Fehler, neuer Versuch folgt",
     "uebersprungen": "übersprungen (Testbetrieb)", "abgebrochen": "abgebrochen",
+    "abgemeldet": "hat sich abgemeldet (99)",
 }
 
 

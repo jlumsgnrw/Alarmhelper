@@ -31,7 +31,8 @@ input,textarea,button,select{font:inherit;padding:.4rem;margin:.15rem 0;box-sizi
 textarea{width:100%}button{cursor:pointer}input.wide{width:100%}
 .big{background:#b91c1c;color:#fff;border:0;border-radius:.4rem;padding:.6rem 1.4rem;font-weight:700}
 .banner{background:#fef08a;padding:.5rem 1rem}.error{background:#fecaca;padding:.5rem 1rem;border-radius:.4rem}
-.zugesagt{background:#dcfce7}.divera_antwort{background:#dbeafe}.abgesagt,.nicht_erreicht{background:#fee2e2}
+.zugesagt{background:#dcfce7}.divera_antwort{background:#dbeafe}.abgesagt,.nicht_erreicht,.abgemeldet{background:#fee2e2}
+tr.optout td{background:#fecaca}
 label{display:inline-block;margin-right:.8rem}
 .pick{columns:16rem;max-height:24rem;overflow:auto}.pick label{display:block}
 .badge{display:inline-block;padding:.2rem .8rem;border-radius:1rem;font-weight:700;background:#e4e4e7}
@@ -66,13 +67,13 @@ async function load(){
  document.getElementById('head').textContent=new Date(a.created*1000).toLocaleString('de-DE')+' · '+a.source+' · '+a.groups;
  document.getElementById('text').textContent=a.text||'Sprachaufnahme vom Anrufer';
  const make=(tag,cls,content)=>{const el=document.createElement(tag); el.className=cls; if(content!==undefined)el.textContent=content; return el;};
- const done=['zugesagt','abgesagt','divera_antwort','nicht_erreicht','uebersprungen','abgebrochen'];
+ const done=['zugesagt','abgesagt','divera_antwort','nicht_erreicht','uebersprungen','abgebrochen','abgemeldet'];
  const tiles=make('div','tiles');
  for(const [cls,label,value,optional] of [
    ['yes','kommen',n('zugesagt')], ['no','kommen nicht',n('abgesagt')],
    ['open','noch offen',a.status==='laeuft'?p.filter(x=>!done.includes(x.status)).length:0,a.status!=='laeuft'],
    ['divera','in DIVERA geantwortet',n('divera_antwort')], ['lost','nicht erreicht',n('nicht_erreicht')],
-   ['','abgebrochen',n('abgebrochen'),true], ['','übersprungen (Testbetrieb)',n('uebersprungen'),true],
+   ['lost','abgemeldet',n('abgemeldet'),true], ['','abgebrochen',n('abgebrochen'),true], ['','übersprungen (Testbetrieb)',n('uebersprungen'),true],
    ['','gesamt',p.length]]){
   if(optional&&!value)continue;
   const t=make('div','tile '+cls+(value?'':' zero')); t.append(make('b','',value),make('span','',label)); tiles.append(t);}
@@ -140,6 +141,7 @@ class Web:
         r.add_get("/people/{id:\\d+}", self.people)
         r.add_post("/people", self.save_person)
         r.add_post("/people/delete", self.delete_person)
+        r.add_post("/people/reactivate", self.reactivate_person)
         r.add_post("/people/import", self.import_people)
         r.add_get("/groups", self.groups)
         r.add_post("/groups", self.save_group)
@@ -359,7 +361,11 @@ class Web:
             delete = self.form(request, "/people/delete", f"<input type=hidden name=id value={p['id']}>"
                                "<button>Löschen</button>", f"{p['name']} löschen?")
             flags = ("" if p["active"] else " (inaktiv)") + (" (Test)" if p["is_test"] else "")
-            rows += (f"<tr><td><a href=/people/{p['id']}>{e(p['name'])}</a>{flags}<td>{e(p['number'])}"
+            mark = ""
+            if p["opted_out"] and not p["active"]:
+                mark, flags = " class=optout", f" (abgemeldet am {e(p['opted_out'])})"
+                delete = self._reactivate_form(request, p["id"]) + delete
+            rows += (f"<tr{mark}><td><a href=/people/{p['id']}>{e(p['name'])}</a>{flags}<td>{e(p['number'])}"
                      f"<td>{e(p['gs'] or '')}<td>{delete}")
         choice = "".join(f"<option value={g['id']}>{e(g['number'])} {e(g['name'])}</option>"
                          for g in self.db.rows("SELECT * FROM grp ORDER BY CAST(number AS INTEGER)"))
@@ -370,9 +376,23 @@ class Web:
             f"<p><label>Alle zusätzlich in Gruppe <select name=group><option value=''>keine</option>{choice}</select>"
             "</label></p><p>Vorhandene Personen werden aktualisiert, Gruppen und Testhäkchen bleiben erhalten.</p>"
             "<button>Importieren</button>"), extra="enctype=multipart/form-data")
-        return self.page(request, "Personen", f"<section><h2>{'Bearbeiten' if person else 'Neue Person'}</h2>{edit}"
+        gone = self.db.rows("SELECT * FROM person WHERE active=0 AND opted_out!='' ORDER BY name")
+        opted = "".join(f"<tr class=optout><td>{e(p['name'])}<td>{e(p['number'])}<td>{e(p['opted_out'])}"
+                        f"<td>{self._reactivate_form(request, p['id'])}" for p in gone)
+        if opted:
+            opted = (f"<section><h2>Per Telefon abgemeldet ({len(gone)})</h2><table>"
+                     f"<tr><th>Name<th>Nummer<th>Abgemeldet am<th>{opted}</table></section>")
+        return self.page(request, "Personen", f"{opted}<section><h2>{'Bearbeiten' if person else 'Neue Person'}</h2>{edit}"
                          f"</section><section><table><tr><th>Name<th>Nummer<th>Gruppen<th>{rows}</table></section>"
                          f"<section><h2>Import</h2>{csv_form}</section>")
+
+    def _reactivate_form(self, request, person_id):
+        return self.form(request, "/people/reactivate",
+                         f"<input type=hidden name=id value={person_id}><button>Wieder aktivieren</button>")
+
+    async def reactivate_person(self, request):
+        self.db.reactivate(int((await request.post())["id"]))
+        return self.back(request, "Wieder aktiviert.", "/people")
 
     async def save_person(self, request):
         f = await request.post()
@@ -442,7 +462,8 @@ class Web:
                               "ON m.person_id=p.id AND m.group_id=? ORDER BY p.name", g["id"]):
             (inside if p["member"] else outside).append(p)
         rows = "".join(
-            f"<tr><td>{e(p['name'])}<td>{e(p['number'])}<td>"
+            f"<tr{' class=optout' if p['opted_out'] and not p['active'] else ''}>"
+            f"<td>{e(p['name'])}{' (abgemeldet)' if p['opted_out'] and not p['active'] else ''}<td>{e(p['number'])}<td>"
             + self.form(request, f"/groups/{g['id']}/remove",
                         f"<input type=hidden name=person value={p['id']}><button>Entfernen</button>")
             for p in inside)

@@ -11,7 +11,7 @@ import time
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS person(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, number TEXT NOT NULL UNIQUE,
-  active INTEGER NOT NULL DEFAULT 1, is_test INTEGER NOT NULL DEFAULT 0);
+  active INTEGER NOT NULL DEFAULT 1, is_test INTEGER NOT NULL DEFAULT 0, opted_out TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS grp(
   id INTEGER PRIMARY KEY, number TEXT NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE,
   divera_id TEXT NOT NULL DEFAULT '');
@@ -46,7 +46,7 @@ class Database:
         self.con.execute("PRAGMA foreign_keys=ON")
         self.con.executescript(SCHEMA)
         # Bestehende Datenbanken um später hinzugekommene Spalten ergänzen.
-        for table, column in (("grp", "divera_id"), ("recipient", "note")):
+        for table, column in (("grp", "divera_id"), ("recipient", "note"), ("person", "opted_out")):
             if column not in [r["name"] for r in self.con.execute(f"PRAGMA table_info({table})")]:
                 self.con.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
@@ -119,6 +119,8 @@ class Database:
                                      name, number, int(active), int(is_test))
         except sqlite3.IntegrityError:
             raise ValueError(f"Die Rufnummer {number} ist schon eingetragen.") from None
+        if active:
+            self.run("UPDATE person SET opted_out='' WHERE id=?", person_id)
         self.run("DELETE FROM member WHERE person_id=?", person_id)
         for gid in group_ids:
             self.run("INSERT OR IGNORE INTO member VALUES(?,?)", person_id, gid)
@@ -134,6 +136,16 @@ class Database:
                 variants += ["0" + number[len(prefix):], "+49" + number[len(prefix):], "0049" + number[len(prefix):]]
         marks = ",".join("?" * len(variants))
         return self.row(f"SELECT * FROM person WHERE number IN ({marks})", *variants)
+
+    # --- Abmeldung per Telefon (99) ---
+    def opt_out(self, number: str):
+        self.run("UPDATE person SET active=0, opted_out=? WHERE number=?", time.strftime("%d.%m.%Y %H:%M"), number)
+
+    def is_opted_out(self, number: str) -> bool:
+        return bool(self.row("SELECT 1 FROM person WHERE number=? AND active=0 AND opted_out!=''", number))
+
+    def reactivate(self, person_id: int):
+        self.run("UPDATE person SET active=1, opted_out='' WHERE id=?", person_id)
 
     def import_csv(self, content: str, extra_group_ids=()):
         """Liest das eigene Format (name;nummer;gruppen;test) oder den Export des DRK-Servers.

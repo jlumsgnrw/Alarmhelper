@@ -101,8 +101,11 @@ class EngineTest(Base):
         self.script = {"0170333": [("ok", [])]}
         _, r = await self.run_alarm()
         self.assertEqual(r["Mailbox"]["status"], "nicht_erreicht")
-        # Ansage, Text, Menü; dann Zeitüberschreitung und Menü; dann Verabschiedung.
-        self.assertEqual(len(calls[0].played), 6)
+        # Ansage, Text, Menü, Abmelde-Hinweis; Zeitüberschreitung, Text, Menü; Verabschiedung.
+        played = calls[0].played
+        self.assertEqual(len(played), 8)
+        self.assertEqual(played.count("say:Feuer"), 2)
+        self.assertEqual(sum("zweimal die 9" in p for p in played), 1)
 
     async def test_live_test_mode_only_dials_test_numbers(self):
         self.cfg["telephony"]["mode"] = "ari"
@@ -205,6 +208,63 @@ class MenuTest(Base):
         call, _, alarms = await self.call_in([None, "1", "*", None, "3", "#", None, "#", "1"])
         self.assertIn("say:Gruppe 1: Zug 1. Gruppe 3: Drei.", call.played)
         self.assertEqual([a["groups"] for a in alarms], ["Drei"])
+
+
+class Presses(SimCall):
+    """Drückt während der ersten Ansage alle angegebenen Tasten hintereinander."""
+
+    def __init__(self, keys):
+        super().__init__(0.001)
+        self.keys = keys
+
+    async def _play(self, media):
+        self.played.append(media)
+        await asyncio.sleep(0.001)
+        keys, self.keys = self.keys, []
+        for key in keys:
+            self.push_digit(key)
+
+
+class OptOutTest(Base):
+    def phones(self, **keys):
+        async def originate(number, ring):
+            self.dialed.append(number)
+            return Presses(list(keys["n" + number]))
+
+        self.telephony.originate = originate
+
+    async def test_99_deactivates_and_can_be_undone(self):
+        pid = self.person("A", "0170111")
+        self.person("B", "0170222")
+        self.phones(n0170111="99", n0170222="1")
+        view, people = await self.run_alarm()
+        self.assertEqual((people["A"]["status"], people["A"]["attempts"]), ("abgemeldet", 1))
+        row = self.db.row("SELECT * FROM person WHERE id=?", pid)
+        self.assertEqual(row["active"], 0)
+        self.assertTrue(row["opted_out"])
+        _, people = await self.run_alarm()
+        self.assertNotIn("A", people)  # wird nicht mehr alarmiert
+        self.db.import_csv("name;nummer;gruppen;test\nA;0170111;;\n")
+        self.assertEqual(len(self.db.members([self.group])), 1)  # Import meldet niemanden wieder an
+        self.db.set_password("geheim-123")
+        async with TestClient(TestServer(Web(self.engine).app())) as client:
+            response = await client.post("/login", data={"password": "geheim-123"}, allow_redirects=False)
+            client.session.cookie_jar.clear()
+            headers = {"Cookie": f"session={response.cookies['session'].value}"}
+            page = await (await client.get("/people", headers=headers)).text()
+            self.assertIn("Per Telefon abgemeldet (1)", page)
+            csrf = re.search(r"name=csrf value='([^']+)'", page)[1]
+            await client.post("/people/reactivate", data={"csrf": csrf, "id": str(pid)}, headers=headers,
+                              allow_redirects=False)
+        self.assertEqual(len(self.db.members([self.group])), 2)
+        self.assertFalse(self.db.is_opted_out("0170111"))
+
+    async def test_single_9_is_not_an_opt_out(self):
+        self.person("A", "0170111")
+        self.phones(n0170111="91")  # einmal 9 und dann 1: kein Abmelden
+        _, people = await self.run_alarm()
+        self.assertEqual(people["A"]["status"], "zugesagt")
+        self.assertEqual(len(self.db.members([self.group])), 1)
 
 
 class DataAndWebTest(Base):

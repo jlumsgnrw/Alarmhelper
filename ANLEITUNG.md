@@ -145,7 +145,9 @@ Kopfzeile: `Authorization: Bearer <Token>`. Für das Script den Token als Umgebu
 
 ### Beim Angerufenen
 
-**1** = komme, **2** = komme nicht, **0** = wiederholen. Als erreicht gilt nur, wer eine Taste drückt; eine Mailbox zählt nicht. Ohne Erfolg wird bis zu 3-mal im Abstand von einer Minute angerufen.
+**1** = komme, **2** = komme nicht, **0** = wiederholen, **99** = von Alarmanrufen abmelden (wird einmal je Anruf angesagt). Reagiert niemand, etwa bei einer Mailbox, wird der Alarmtext wiederholt.
+
+Abgemeldete Personen werden inaktiv, stehen unter **Personen** oben in Rot und lassen sich dort **wieder aktivieren**. Ein Import meldet sie nicht wieder an. Als erreicht gilt nur, wer eine Taste drückt; eine Mailbox zählt nicht. Ohne Erfolg wird bis zu 3-mal im Abstand von einer Minute angerufen.
 
 ## 5. Rückmeldungen ansehen
 

@@ -40,7 +40,7 @@ max_inbound = 2
 calls_per_second = 5
 ring_timeout = 35
 attempts = 3
-# So oft wird ohne Tastendruck angesagt, dann wird aufgelegt (Mailbox).
+# So oft wird ohne Tastendruck angesagt (mindestens 2, damit der Alarmtext wiederholt wird), dann wird aufgelegt.
 silent_rounds = 2
 retry_delay = 60
 # Ersatz für ein führendes "+" in Rufnummern
@@ -103,6 +103,8 @@ days = 90
 # Alle Ansagen werden aus diesem Text erzeugt.
 intro = "Achtung, Alarmierung."
 response_menu = "Wenn Sie kommen, drücken Sie die 1. Wenn Sie nicht kommen, drücken Sie die 2. Zum Wiederholen die 0."
+optout_hint = "Um sich von den Alarmanrufen abzumelden, drücken Sie zweimal die 9."
+optout_ok = "Sie sind abgemeldet und erhalten keine weiteren Alarmanrufe. Auf Wiederhören."
 coming_ok = "Ihre Zusage wurde gespeichert. Auf Wiederhören."
 not_coming_ok = "Ihre Absage wurde gespeichert. Auf Wiederhören."
 dtmf_error = "Falsche Eingabe."

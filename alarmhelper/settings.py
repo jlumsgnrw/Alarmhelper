@@ -11,7 +11,7 @@ SECTIONS = {
         ("attempts", "Anrufversuche je Person", "int", 1, 10),
         ("retry_delay", "Pause zwischen den Versuchen (Sekunden)", "int", 0, 3600),
         ("ring_timeout", "Klingeldauer (Sekunden)", "int", 5, 120),
-        ("silent_rounds", "Ansagen ohne Tastendruck, dann auflegen", "int", 1, 5),
+        ("silent_rounds", "Alarmtext ohne Tastendruck so oft ansagen (Mailbox)", "int", 2, 5),
         ("max_outbound", "Gleichzeitige ausgehende Gespräche", "int", 1, 500),
         ("max_inbound", "Gleichzeitige eingehende Gespräche", "int", 1, 20),
         ("calls_per_second", "Neue Anrufe pro Sekunde (0 = unbegrenzt)", "int", 0, 100),
@@ -48,6 +48,7 @@ SECTIONS = {
     "ansagen": ("Ansagen (Text, der vorgelesen wird)", "prompts", [
         (key, label, "prompt", 0, 0) for key, label in (
             ("intro", "Begrüßung beim Alarmanruf"), ("response_menu", "Rückmelde-Menü"),
+            ("optout_hint", "Hinweis zum Abmelden (99)"), ("optout_ok", "Bestätigung Abmeldung"),
             ("coming_ok", "Bestätigung Zusage"), ("not_coming_ok", "Bestätigung Absage"),
             ("dtmf_error", "Falsche Taste"), ("dtmf_timeout", "Keine Taste"), ("goodbye", "Verabschiedung"),
             ("record_start", "Anrufmenü: Aufforderung zum Sprechen"), ("record_menu", "Anrufmenü: Aufnahme prüfen"),

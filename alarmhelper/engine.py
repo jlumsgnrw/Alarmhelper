@@ -7,7 +7,7 @@ from .telephony import CallFailed, Hangup
 
 log = logging.getLogger("alarm")
 
-FINAL = {"zugesagt", "abgesagt", "nicht_erreicht", "uebersprungen", "abgebrochen", "divera_antwort"}
+FINAL = {"zugesagt", "abgesagt", "nicht_erreicht", "uebersprungen", "abgebrochen", "divera_antwort", "abgemeldet"}
 
 
 class Pacer:
@@ -33,7 +33,7 @@ class Engine:
         self.tasks: dict[int, asyncio.Task] = {}
         db.run("UPDATE recipient SET status='abgebrochen' WHERE alarm_id IN "
                "(SELECT id FROM alarm WHERE status='laeuft') AND status NOT IN "
-               "('zugesagt','abgesagt','nicht_erreicht','uebersprungen','divera_antwort')")
+               "('zugesagt','abgesagt','nicht_erreicht','uebersprungen','divera_antwort','abgemeldet')")
         db.run("UPDATE alarm SET status='unterbrochen' WHERE status='laeuft'")
 
     @property
@@ -133,7 +133,7 @@ class Engine:
         except asyncio.CancelledError:
             status = "abgebrochen"
             self.db.run("UPDATE recipient SET status='abgebrochen', updated=? WHERE alarm_id=? AND status NOT IN "
-                        "('zugesagt','abgesagt','nicht_erreicht','uebersprungen','divera_antwort')", time.time(), alarm_id)
+                        "('zugesagt','abgesagt','nicht_erreicht','uebersprungen','divera_antwort','abgemeldet')", time.time(), alarm_id)
         except Exception:
             status = "fehler"
             log.exception("Alarm %s ist fehlgeschlagen", alarm_id)
@@ -150,10 +150,14 @@ class Engine:
             await self.mailer.summary(self.db.alarm_view(alarm_id))
 
     async def _person(self, rid, number, name, message, answered):
-        t = self.cfg["telephony"]
+        t, stored = self.cfg["telephony"], number
         dial = t["plus_prefix"] + number[1:] if number.startswith("+") else number
         for attempt in range(1, t["attempts"] + 1):
-            result = await self._attempt(rid, dial, attempt, message, name, answered)
+            # Vielleicht hat sich die Person inzwischen in einem anderen Anruf abgemeldet.
+            if self.db.is_opted_out(stored):
+                self.db.set_recipient(rid, "abgemeldet")
+                return
+            result = await self._attempt(rid, dial, attempt, message, name, answered, stored)
             if result in FINAL:
                 self.db.set_recipient(rid, result)
                 return
@@ -161,7 +165,7 @@ class Engine:
             if attempt < t["attempts"]:
                 await asyncio.sleep(t["retry_delay"])
 
-    async def _attempt(self, rid, dial, attempt, message, name, answered):
+    async def _attempt(self, rid, dial, attempt, message, name, answered, number):
         call = None
         try:
             async with self.slots:
@@ -175,7 +179,7 @@ class Engine:
                 call = await self.telephony.originate(dial, self.cfg["telephony"]["ring_timeout"])
                 try:
                     self.db.set_recipient(rid, "im_gespraech")
-                    return await self._dialog(call, rid, message)
+                    return await self._dialog(call, rid, message, number)
                 finally:
                     await call.hangup()
         except CallFailed as e:
@@ -186,14 +190,20 @@ class Engine:
             log.exception("Anruf fehlgeschlagen")
             return "fehler"
 
-    async def _dialog(self, call, rid, message):
+    async def _dialog(self, call, rid, message, number):
         prompt = self.audio.prompt
         intro, menu = await prompt("intro"), await prompt("response_menu")
-        items = [intro, message, menu]
+        # Der Hinweis zum Abmelden kommt nur beim ersten Mal.
+        items = [intro, message, menu, await prompt("optout_hint")]
         silent = 0
         for _ in range(5):
             await call.play(*items)
             digit = await call.read_digit(8)
+            if digit == "9":
+                follow = await call.read_digit(5)
+                if follow == "9":
+                    return await self._opt_out(call, rid, number)
+                digit = follow or "9"  # einzelne 9: die nächste Taste zählt
             if digit in ("1", "2"):
                 answer = "zugesagt" if digit == "1" else "abgesagt"
                 # Sofort speichern: wer jetzt auflegt, hat trotzdem geantwortet.
@@ -207,11 +217,26 @@ class Engine:
             if digit is None:
                 # Eine Mailbox drückt nie eine Taste: nicht lange mit ihr reden.
                 silent += 1
-                if silent >= self.cfg["telephony"]["silent_rounds"]:
+                if silent >= max(2, self.cfg["telephony"]["silent_rounds"]):
                     break
             if digit == "0":
                 items = [message, menu]
+            elif digit is None:
+                # Alarmtext wiederholen: so steht er auch auf einer Mailbox, die erst später aufzeichnet.
+                items = [await prompt("dtmf_timeout"), message, menu]
             else:
-                items = [await prompt("dtmf_timeout" if digit is None else "dtmf_error"), menu]
+                items = [await prompt("dtmf_error"), menu]
         await call.play(await prompt("goodbye"))
         return "ohne_antwort"
+
+    async def _opt_out(self, call, rid, number):
+        """Taste 99: keine weiteren Alarmanrufe, rückgängig in der Weboberfläche."""
+        self.db.opt_out(number)
+        self.db.set_recipient(rid, "abgemeldet")
+        log.info("Abmeldung per Telefon: %s", number)
+        try:
+            call.flush()
+            await call.play(await self.audio.prompt("optout_ok"))
+        except Exception:  # die Abmeldung ist gespeichert
+            log.info("Bestätigung der Abmeldung nicht mehr abgespielt", exc_info=True)
+        return "abgemeldet"
