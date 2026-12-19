@@ -3,6 +3,7 @@ import asyncio
 import logging
 import time
 
+from . import report
 from .telephony import CallFailed, Hangup
 
 log = logging.getLogger("alarm")
@@ -31,6 +32,7 @@ class Engine:
         self.slots = asyncio.Semaphore(t["max_outbound"])
         self.pacer = Pacer(t["calls_per_second"])
         self.tasks: dict[int, asyncio.Task] = {}
+        self.update_answers = None  # async Funktion(Alarm-ID): DIVERA-Antworten nachtragen
         db.run("UPDATE recipient SET status='abgebrochen' WHERE alarm_id IN "
                "(SELECT id FROM alarm WHERE status='laeuft') AND status NOT IN "
                "('zugesagt','abgesagt','nicht_erreicht','uebersprungen','divera_antwort','abgemeldet')")
@@ -40,7 +42,7 @@ class Engine:
     def test_only(self):
         return self.cfg["telephony"]["mode"] != "sim" and self.cfg["telephony"]["test_only"]
 
-    def trigger(self, group_keys, source, text=None, recording=None, delay=0, answered=None) -> int:
+    def trigger(self, group_keys, source, text=None, recording=None, delay=0, answered=None, divera_ref="") -> int:
         """Legt den Alarm an und startet ihn im Hintergrund.
 
         delay: Sekunden bis zum ersten Anruf. answered: async Funktion(Name) -> Text der Antwort, wenn
@@ -59,8 +61,8 @@ class Engine:
             hint = " mit Häkchen Testnummer (Testbetrieb ist an)" if self.test_only else ""
             raise ValueError("In diesen Gruppen ist keine aktive Person" + hint + ".")
         alarm_id = self.db.run(
-            "INSERT INTO alarm(created,source,groups,text,recording,status) VALUES(?,?,?,?,?,'laeuft')",
-            time.time(), source, ", ".join(g["name"] for g in groups), text or None, recording)
+            "INSERT INTO alarm(created,source,groups,text,recording,status,divera_ref) VALUES(?,?,?,?,?,'laeuft',?)",
+            time.time(), source, ", ".join(g["name"] for g in groups), text or None, recording, str(divera_ref))
         todo = []
         for p in people:
             skip = self.test_only and not p["is_test"]
@@ -146,8 +148,49 @@ class Engine:
             except Exception:
                 log.exception("Aufnahme von Alarm %s konnte nicht gelöscht werden", alarm_id)
         self.tasks.pop(alarm_id, None)
+        row = self.db.row("SELECT divera_ref FROM alarm WHERE id=?", alarm_id)
+        wait = self.cfg["divera"]["report_wait_minutes"]
+        # Warten lohnt nur, wenn sich die Antworten auch abfragen lassen.
+        if row and row["divera_ref"] and wait and self.update_answers and self.cfg["divera"]["accesskey"]:
+            # Manche antworten erst jetzt in DIVERA: E-Mail später. Übersteht auch einen Neustart.
+            self.db.run("UPDATE alarm SET report_due=? WHERE id=?", str(time.time() + wait * 60), alarm_id)
+        else:
+            await self.send_report(alarm_id)
+
+    async def send_report(self, alarm_id):
+        row = self.db.row("SELECT divera_ref FROM alarm WHERE id=?", alarm_id)
+        if not row:
+            return
+        if row["divera_ref"] and self.update_answers:
+            try:
+                await self.update_answers(alarm_id)
+            except Exception:
+                log.exception("DIVERA-Antworten zu Alarm %s konnten nicht nachgetragen werden", alarm_id)
         if self.mailer:
-            await self.mailer.summary(self.db.alarm_view(alarm_id))
+            await self.mailer.summary(report.view(self.db, self.cfg, alarm_id))
+
+    async def send_due_reports(self, last_refresh=0.0):
+        """Verschickt fällige Berichte; bis dahin wird die Anzeige jede Minute aufgefrischt."""
+        refresh = time.time() - last_refresh >= 60
+        for row in self.db.rows("SELECT id, report_due FROM alarm WHERE report_due!=''"):
+            if float(row["report_due"]) <= time.time():
+                self.db.run("UPDATE alarm SET report_due='' WHERE id=?", row["id"])
+                await self.send_report(row["id"])
+            elif refresh and self.update_answers:
+                try:
+                    await self.update_answers(row["id"])
+                except Exception:
+                    log.exception("DIVERA-Antworten konnten nicht nachgetragen werden")
+        return time.time() if refresh else last_refresh
+
+    async def report_loop(self):
+        refreshed = 0.0
+        while True:
+            try:
+                refreshed = await self.send_due_reports(refreshed)
+            except Exception:
+                log.exception("Bericht konnte nicht erstellt werden")
+            await asyncio.sleep(10)
 
     async def _person(self, rid, number, name, message, answered):
         t, stored = self.cfg["telephony"], number

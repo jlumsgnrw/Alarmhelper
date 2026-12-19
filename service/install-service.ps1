@@ -2,6 +2,13 @@
 # Erneutes Ausführen aktualisiert das Programm; Daten und Einstellungen bleiben erhalten.
 param([string]$Benutzerprofil = $env:USERPROFILE, [switch]$Erhoeht)
 $ErrorActionPreference = 'Stop'
+# Fortschrittsbalken schreiben direkt ins Fenster, das gibt es nicht immer (Remotedesktop, geschlossenes Fenster).
+$ProgressPreference = 'SilentlyContinue'
+
+# Meldungen dürfen die Installation nie abbrechen, auch wenn das Fenster nicht mehr beschreibbar ist.
+function Melde([string]$text, [switch]$Warnung) {
+    try { if ($Warnung) { Write-Warning $text } else { Write-Host $text } } catch { }
+}
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) {
@@ -16,10 +23,17 @@ $quelle = Split-Path $PSScriptRoot -Parent
 $protokoll = Join-Path $quelle 'install.log'
 Start-Transcript -Path $protokoll -Force | Out-Null
 trap {
-    "FEHLER: $_" | Out-Host
-    $_.InvocationInfo.PositionMessage | Out-Host
+    Melde "FEHLER: $_"
+    Melde $_.InvocationInfo.PositionMessage
+    # Eine abgebrochene Installation darf die Alarmierung nicht abgeschaltet lassen.
+    try {
+        if (Get-Service Alarmhelper -ErrorAction SilentlyContinue) {
+            Start-Service Alarmhelper
+            Melde 'Der bisherige Dienst wurde wieder gestartet.'
+        }
+    } catch { Melde "Der Dienst konnte nicht gestartet werden: $_" -Warnung }
     Stop-Transcript | Out-Null
-    Write-Host "Protokoll: $protokoll" -ForegroundColor Yellow
+    Melde "Protokoll: $protokoll"
     break
 }
 $app = Join-Path $env:ProgramFiles 'Alarmhelper'
@@ -52,7 +66,7 @@ if (-not $python) {
     $python = Find-Python
     if (-not $python) { throw 'Python wurde nach der Installation nicht gefunden.' }
 }
-'Verwende Python aus ' + $python
+Melde "Verwende Python aus $python"
 
 function Copy-Ordner($von, $nach, [string[]]$optionen) {
     robocopy $von $nach $optionen /XD __pycache__ /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -61,28 +75,28 @@ function Copy-Ordner($von, $nach, [string[]]$optionen) {
 
 if (Get-Service Alarmhelper -ErrorAction SilentlyContinue) { Stop-Service Alarmhelper -Force }
 
-'Kopiere Programm und Python nach ' + $app
+Melde "Kopiere Programm und Python nach $app"
 # Eigene Kopie: der Dienst darf nichts aus dem Benutzerprofil oder aus OneDrive ausführen.
 Copy-Ordner $python "$app\python" @('/MIR', '/XD', 'site-packages')
-'Installiere die benötigten Pakete von pypi.org'
+Melde 'Installiere die benötigten Pakete von pypi.org (dauert einige Minuten)'
 New-Item -ItemType Directory -Force "$app\python\Lib\site-packages" | Out-Null
-& "$app\python\python.exe" -m ensurepip | Out-Host
+& "$app\python\python.exe" -m ensurepip | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'pip konnte nicht eingerichtet werden.' }
-& "$app\python\python.exe" -m pip install --force-reinstall --only-binary=:all: --no-warn-script-location --log "$quelle\install-pip.log" -r "$quelle\requirements.txt" | Out-Host
+& "$app\python\python.exe" -m pip install --force-reinstall --only-binary=:all: --no-warn-script-location --quiet --progress-bar off --disable-pip-version-check --log "$quelle\install-pip.log" -r "$quelle\requirements.txt" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Pakete konnten nicht installiert werden (Internetverbindung?).' }
 # Sofort prüfen: ein fehlendes Paket fiele sonst erst im Alarmfall auf.
-& "$app\python\python.exe" -B -c 'import _cffi_backend, aiohttp, edge_tts, miniaudio' | Out-Host
+& "$app\python\python.exe" -B -c 'import _cffi_backend, aiohttp, edge_tts, miniaudio' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Die Pakete sind unvollständig installiert.' }
 Copy-Ordner "$quelle\alarmhelper" "$app\alarmhelper" '/MIR'
 # Frühere Versionen haben hier Sounddateien abgelegt, sie werden nicht mehr gebraucht.
 if (Test-Path "$app\tta") { Remove-Item -LiteralPath "$app\tta" -Recurse -Force }
 
-'Übersetze den Dienst'
+Melde 'Übersetze den Dienst'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /codepage:65001 /target:exe "/out:$app\AlarmhelperDienst.exe" /reference:System.ServiceProcess.dll "$PSScriptRoot\AlarmhelperDienst.cs" | Out-Host
-if ($LASTEXITCODE -ne 0) { throw 'Übersetzen fehlgeschlagen.' }
+$meldungen = & $csc /nologo /codepage:65001 /target:exe "/out:$app\AlarmhelperDienst.exe" /reference:System.ServiceProcess.dll "$PSScriptRoot\AlarmhelperDienst.cs"
+if ($LASTEXITCODE -ne 0) { throw "Übersetzen fehlgeschlagen: $meldungen" }
 
-'Richte den Datenordner ein: ' + $daten
+Melde "Richte den Datenordner ein: $daten"
 New-Item -ItemType Directory -Force $daten | Out-Null
 # Nur System, Administratoren und der Dienst (LocalService) dürfen Passwörter und Rufnummern lesen.
 icacls $daten /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' | Out-Null
@@ -90,11 +104,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Zugriffsrechte konnten nicht gesetzt werden.' 
 foreach ($datei in 'config.toml', 'alarmhelper.db') {
     if (-not (Test-Path "$daten\$datei") -and (Test-Path "$alt\$datei")) {
         Copy-Item "$alt\$datei" "$daten\$datei"
-        "Übernommen: $datei"
+        Melde "Übernommen: $datei"
     }
 }
 
-'Registriere den Dienst'
+Melde 'Registriere den Dienst'
 if (-not (Get-Service Alarmhelper -ErrorAction SilentlyContinue)) {
     New-Service -Name Alarmhelper -DisplayName 'Alarmhelper' -Description 'Telefonische Alarmierung von Einsatzkräften' `
         -BinaryPathName "`"$app\AlarmhelperDienst.exe`"" -StartupType Automatic | Out-Null
@@ -127,10 +141,10 @@ if ((Test-Path "$daten\config.toml") -and
 if (-not (Test-Port $port)) {
     $frei = 8123, 8188, 8321, 8765, 9123, 18080 | Where-Object { Test-Port $_ } | Select-Object -First 1
     if (-not $frei) { throw "Port $port ist nicht nutzbar und kein Ersatzport frei." }
-    Write-Warning "Port $port ist belegt oder gesperrt, der Alarmhelper nutzt stattdessen $frei."
+    Melde "Port $port ist belegt oder gesperrt, der Alarmhelper nutzt stattdessen $frei." -Warnung
     $env:ALARMHELPER_DATA = $daten
     Push-Location $app
-    & "$app\python\python.exe" -B -m alarmhelper --port $frei | Out-Host
+    & "$app\python\python.exe" -B -m alarmhelper --port $frei | Out-Null
     Pop-Location
     if ($LASTEXITCODE -ne 0) { throw 'Port konnte nicht gespeichert werden.' }
     $port = $frei
@@ -138,16 +152,16 @@ if (-not (Test-Port $port)) {
 
 # Die Firewallregel gilt nicht für öffentliche Netzwerke: darauf hinweisen.
 foreach ($netz in Get-NetConnectionProfile | Where-Object NetworkCategory -eq 'Public') {
-    Write-Warning "Netzwerk '$($netz.InterfaceAlias)' ist als Öffentlich eingestuft. Erreicht die FreePBX den PC darüber, auf Privat stellen."
+    Melde "Netzwerk '$($netz.InterfaceAlias)' ist als Öffentlich eingestuft. Erreicht die FreePBX den PC darüber, auf Privat stellen." -Warnung
 }
 
 Start-Service Alarmhelper
 Start-Sleep -Seconds 8
 try {
     Invoke-WebRequest "http://127.0.0.1:$port/login" -UseBasicParsing -TimeoutSec 10 | Out-Null
-    "Fertig. Der Dienst läuft: http://127.0.0.1:$port"
+    Melde "Fertig. Der Dienst läuft: http://127.0.0.1:$port"
 } catch {
-    Write-Warning "Der Dienst antwortet nicht auf Port $port. Läuft noch start.cmd? Protokoll: $daten\dienst.log"
+    Melde "Der Dienst antwortet nicht auf Port $port. Läuft noch start.cmd? Protokoll: $daten\dienst.log" -Warnung
 }
 Stop-Transcript | Out-Null
-"Protokoll: $protokoll"
+Melde "Protokoll: $protokoll"

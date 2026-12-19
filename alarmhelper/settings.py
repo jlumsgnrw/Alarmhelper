@@ -22,6 +22,8 @@ SECTIONS = {
         ("accesskey", "Accesskey", "secret", 0, 0),
         ("only_unanswered", "Nur anrufen, wer in DIVERA noch nicht geantwortet hat", "bool", 0, 0),
         ("wait_minutes", "Vorher auf Rückmeldungen warten (Minuten)", "int", 0, 60),
+        ("count_answers", "DIVERA-Antworten in Statistik, E-Mail und PDF mitzählen", "bool", 0, 0),
+        ("report_wait_minutes", "Nach den Anrufen auf DIVERA-Antworten warten, dann E-Mail (Minuten)", "int", 0, 120),
         ("default_groups", "Gruppennummern ohne DIVERA-Zuordnung (mit Komma)", "groups", 0, 0),
         ("poll_seconds", "Abfrage alle (Sekunden)", "int", 3, 600),
         ("max_age", "Ältere Alarme ignorieren (Sekunden)", "int", 30, 86400),
@@ -58,6 +60,20 @@ SECTIONS = {
             ("alarm_started", "Anrufmenü: ausgelöst"), ("alarm_cancelled", "Anrufmenü: abgebrochen"),
             ("alarm_failed", "Anrufmenü: niemand erreichbar"))
     ]),
+}
+
+# Zwischenüberschriften innerhalb eines Abschnitts
+GROUPS = {
+    "divera": [
+        ("Abfrage", ["poll", "accesskey", "default_groups", "poll_seconds", "max_age", "url"]),
+        ("Anrufe", ["only_unanswered", "wait_minutes"]),
+        ("Auswertung und E-Mail", ["count_answers", "report_wait_minutes"]),
+        ("Webhook (nur bei Freigabe aus dem Internet)", ["webhook_port", "webhook_host"]),
+    ],
+    "alarmierung": [
+        ("Versuche", ["attempts", "retry_delay", "ring_timeout", "silent_rounds"]),
+        ("Leistung", ["max_outbound", "max_inbound", "calls_per_second", "plus_prefix"]),
+    ],
 }
 
 

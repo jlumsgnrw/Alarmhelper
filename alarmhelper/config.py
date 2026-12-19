@@ -92,6 +92,10 @@ default_groups = []
 only_unanswered = true
 # So lange wird vorher auf Rückmeldungen gewartet (Minuten)
 wait_minutes = 3
+# DIVERA-Antworten bei "kommen" und "kommen nicht" mitzählen
+count_answers = true
+# Nach den Anrufen so lange auf DIVERA-Antworten warten, dann die E-Mail mit PDF senden (Minuten)
+report_wait_minutes = 10
 # Webhook: 0 = aus. Nur diesen Port darf man aus dem Internet erreichbar machen.
 webhook_port = 0
 webhook_host = "0.0.0.0"

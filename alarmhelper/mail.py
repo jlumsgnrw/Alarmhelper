@@ -26,10 +26,13 @@ class Mailer:
         self.cfg = cfg["mail"]
 
     def build(self, alarm) -> EmailMessage:
-        people = alarm["recipients"]
-        coming = sum(p["status"] == "zugesagt" for p in people)
+        """alarm: Ergebnis von report.evaluate (ohne wird ohne DIVERA-Anrechnung ausgewertet)."""
+        from . import pdf, report
+        if "counts" not in alarm:
+            alarm = report.evaluate(alarm, {}, False)
+        counts = alarm["counts"]
         msg = EmailMessage()
-        msg["Subject"] = f"Alarm {alarm['id']}: {coming} von {len(people)} kommen"
+        msg["Subject"] = f"Alarm {alarm['id']}: {counts['yes']} von {counts['total']} kommen"
         msg["From"] = self.cfg["sender"] or self.cfg["user"]
         msg["To"] = ", ".join(self.cfg["recipients"])
         lines = [
@@ -37,10 +40,14 @@ class Mailer:
             f"Gruppen: {alarm['groups']}",
             f"Nachricht: {alarm['text'] or 'Sprachaufnahme'}",
             f"Status: {alarm['status']}", "",
+            f"Kommen: {counts['yes']}, kommen nicht: {counts['no']}, offen: {counts['open']}, "
+            f"nicht erreicht: {counts['lost']}, gesamt: {counts['total']}",
         ]
-        lines += [f"{p['name']}: " + (f"DIVERA: {p['note']}" if p.get("note") else LABELS.get(p['status'], p['status']))
-                  for p in people]
+        lines += [f"  davon {status}: {number}" for status, number in alarm["etas"]]
+        lines += [""] + [f"{p['name']}: {p['answer']}" for p in alarm["recipients"]]
         msg.set_content("\n".join(lines))
+        msg.add_attachment(pdf.alarm_report(alarm), maintype="application", subtype="pdf",
+                           filename=pdf.filename(alarm))
         return msg
 
     def _send(self, msg):

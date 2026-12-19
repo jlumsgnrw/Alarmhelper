@@ -12,82 +12,13 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from . import config, settings, telephony
+from . import config, pdf, report, settings, telephony
 from .mail import LABELS
+from .ui import ALARM_SCRIPT, CSS, PANEL_SCRIPT, SCRIPT, TABS
 
 SESSION_SECONDS = 8 * 3600
 STATUS_ALARM = {"laeuft": "läuft", "abgeschlossen": "abgeschlossen", "abgebrochen": "abgebrochen",
                 "unterbrochen": "unterbrochen", "fehler": "Fehler"}
-
-CSS = """
-body{font:16px system-ui,sans-serif;margin:0;background:#f4f4f5;color:#18181b}
-nav{background:#991b1b;padding:.6rem 1rem;display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
-nav a,nav button{color:#fff;text-decoration:none;font-weight:600;background:none;border:0;padding:0;cursor:pointer;font:inherit}
-nav form{margin-left:auto}
-main{max-width:60rem;margin:1rem auto;padding:0 1rem}
-section{background:#fff;border-radius:.5rem;padding:1rem;margin-bottom:1rem;box-shadow:0 1px 3px #0002}
-table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.35rem;border-bottom:1px solid #e4e4e7;vertical-align:top}
-input,textarea,button,select{font:inherit;padding:.4rem;margin:.15rem 0;box-sizing:border-box}
-textarea{width:100%}button{cursor:pointer}input.wide{width:100%}
-.big{background:#b91c1c;color:#fff;border:0;border-radius:.4rem;padding:.6rem 1.4rem;font-weight:700}
-.banner{background:#fef08a;padding:.5rem 1rem}.error{background:#fecaca;padding:.5rem 1rem;border-radius:.4rem}
-.zugesagt{background:#dcfce7}.divera_antwort{background:#dbeafe}.abgesagt,.nicht_erreicht,.abgemeldet{background:#fee2e2}
-tr.optout td{background:#fecaca}
-label{display:inline-block;margin-right:.8rem}
-.pick{columns:16rem;max-height:24rem;overflow:auto}.pick label{display:block}
-.badge{display:inline-block;padding:.2rem .8rem;border-radius:1rem;font-weight:700;background:#e4e4e7}
-.badge.laeuft{background:#fde68a}.badge.abgeschlossen{background:#bbf7d0}.badge.abgebrochen,.badge.unterbrochen,.badge.fehler{background:#fecaca}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr));gap:.6rem;margin:.8rem 0}
-.tile{border-radius:.5rem;padding:.6rem .8rem;background:#f4f4f5;border-left:.35rem solid #a1a1aa}
-.tile b{display:block;font-size:2.2rem;line-height:1.1}.tile.zero b{color:#a1a1aa}
-.tile.yes{border-color:#16a34a;background:#f0fdf4}.tile.no{border-color:#dc2626;background:#fef2f2}
-.tile.divera{border-color:#2563eb;background:#eff6ff}.tile.open{border-color:#d97706;background:#fffbeb}
-.tile.lost{border-color:#7f1d1d;background:#fef2f2}
-"""
-
-# Gilt für alle Seiten: Rückfragen als Pop-up und nach dem Absenden an derselben Stelle bleiben.
-SCRIPT = """<script>
-const saved=JSON.parse(sessionStorage.getItem('scroll')||'null'); sessionStorage.removeItem('scroll');
-if(saved&&saved.p===location.pathname){history.scrollRestoration='manual'; scrollTo(0,saved.y);}
-document.addEventListener('submit',ev=>{
- const q=ev.target.dataset.confirm;
- if(q&&!confirm(q)){ev.preventDefault();return;}
- sessionStorage.setItem('scroll',JSON.stringify({p:location.pathname,y:scrollY}));
-});
-</script>"""
-
-ALARM_SCRIPT = """<script>
-const L=%s, S=%s;
-const answer=x=>x.status==='divera_antwort'?'DIVERA: '+(x.note||'geantwortet'):(L[x.status]||x.status);
-async function load(){
- const r=await fetch('%s'); if(!r.ok||r.redirected)return;
- const a=await r.json(), p=a.recipients||[], n=s=>p.filter(x=>x.status===s).length;
- const sum=document.getElementById('sum');
- if(!a.id){sum.textContent='Noch kein Alarm.';return;}
- document.getElementById('head').textContent=new Date(a.created*1000).toLocaleString('de-DE')+' · '+a.source+' · '+a.groups;
- document.getElementById('text').textContent=a.text||'Sprachaufnahme vom Anrufer';
- const make=(tag,cls,content)=>{const el=document.createElement(tag); el.className=cls; if(content!==undefined)el.textContent=content; return el;};
- const done=['zugesagt','abgesagt','divera_antwort','nicht_erreicht','uebersprungen','abgebrochen','abgemeldet'];
- const tiles=make('div','tiles');
- for(const [cls,label,value,optional] of [
-   ['yes','kommen',n('zugesagt')], ['no','kommen nicht',n('abgesagt')],
-   ['open','noch offen',a.status==='laeuft'?p.filter(x=>!done.includes(x.status)).length:0,a.status!=='laeuft'],
-   ['divera','in DIVERA geantwortet',n('divera_antwort')], ['lost','nicht erreicht',n('nicht_erreicht')],
-   ['lost','abgemeldet',n('abgemeldet'),true], ['','abgebrochen',n('abgebrochen'),true], ['','übersprungen (Testbetrieb)',n('uebersprungen'),true],
-   ['','gesamt',p.length]]){
-  if(optional&&!value)continue;
-  const t=make('div','tile '+cls+(value?'':' zero')); t.append(make('b','',value),make('span','',label)); tiles.append(t);}
- sum.replaceChildren(make('span','badge '+a.status,S[a.status]||a.status),tiles);
- const b=document.getElementById('rows'); b.replaceChildren();
- for(const x of p){const tr=b.insertRow(); tr.className=x.status;
-  const cells=[x.name]; if(x.number!==undefined)cells.push(x.number);
-  cells.push(answer(x),x.attempts,new Date(x.updated*1000).toLocaleTimeString('de-DE'));
-  for(const v of cells) tr.insertCell().textContent=v;}
- const c=document.getElementById('cancel'); if(c)c.hidden=a.status!=='laeuft';
-}
-setInterval(load,2000); load();
-</script>"""
-
 
 def when(ts):
     return time.strftime("%d.%m. %H:%M:%S", time.localtime(ts)) if ts else ""
@@ -154,6 +85,9 @@ class Web:
         r.add_post("/settings/web", self.save_web)
         r.add_post("/settings/pbx", self.save_pbx)
         r.add_post("/settings/token", self.new_token)
+        r.add_post("/divera/refresh", self.refresh_divera)
+        r.add_post("/divera/mapping", self.save_mapping)
+        r.add_get("/alarm/{id:\\d+}/pdf", self.alarm_pdf)
         r.add_post("/settings/{section}", self.save_settings)
         return app
 
@@ -203,23 +137,40 @@ class Web:
             target = referer.path if referer.netloc == request.host and referer.path.startswith("/") else "/"
         return web.Response(status=302, headers={"Location": target})
 
-    def page(self, request, title, body, status=200, popup=""):
+    def page(self, request, title, body, status=200, popup="", narrow=False):
         session = request.get("session")
-        nav = ""
+        path = request.path
+
+        def current(href):
+            here = path == href or (href != "/" and path.startswith(href)) or (href == "/" and path.startswith("/alarm"))
+            return " aria-current=page" if here else ""
+
+        tabs = bottom = side = ""
         if session:
-            nav = ("<nav><a href=/>Alarme</a><a href=/people>Personen</a><a href=/groups>Gruppen</a>"
-                   "<a href=/status>Letzter Alarm</a><a href=/settings>Einstellungen</a>"
-                   f"{self.form(request, '/logout', '<button>Abmelden</button>')}</nav>")
+            tabs = "".join(f"<a href={h}{current(h)}>{e(long)}</a>" for h, long, _ in TABS)
+            bottom = ("<nav class=bottom>" + "".join(f"<a href={h}{current(h)}>{e(short)}</a>" for h, _, short in TABS)
+                      + "</nav>")
+            side = self.form(request, "/logout", "<button>Abmelden</button>")
             popup = popup or session.pop("flash", "")
-        banner = f"<div class=banner>{e(self.engine.telephony.status())}"
+        elif path == "/status":
+            side = "<a href=/login>Anmelden</a>"
+        status_text = self.engine.telephony.status()
+        level = ("bad" if "KEINE VERBINDUNG" in status_text or "NICHT angemeldet" in status_text else
+                 "warn" if "Simulation" in status_text or self.engine.test_only else "ok")
+        env = e(status_text)
         if self.engine.test_only:
-            banner += " &middot; TESTBETRIEB: nur Testnummern werden angerufen"
+            env += " &middot; Testbetrieb: nur Testnummern werden angerufen"
         if session and self.divera and self.divera.notice:
-            banner += f"<br><b>DIVERA {e(self.divera.notice)}</b>"
+            env += f"<br><b>DIVERA {e(self.divera.notice)}</b>"
+            level = "bad"
         alert = f"<script>setTimeout(()=>alert({script_json(popup)}),50)</script>" if popup else ""
-        html = (f"<!doctype html><html lang=de><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-                f"<title>{e(title)} - Alarmhelper</title><style>{CSS}</style>{nav}{banner}</div>"
-                f"<main><h1>{e(title)}</h1>{body}</main>{SCRIPT}{alert}</html>")
+        html = ("<!doctype html><html lang=de><meta charset=utf-8>"
+                "<meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'>"
+                "<meta name=color-scheme content='light dark'>"
+                f"<title>{e(title)} - Alarmhelper</title><style>{CSS}</style>"
+                f"<header><div class=bar><a class=brand href=/>Alarmhelper</a><nav class=tabs>{tabs}</nav>{side}</div></header>"
+                f"<div class='env {level}'><div>{env}</div></div>"
+                f"<main{' class=narrow' if narrow else ''}><h1>{e(title)}</h1>{body}</main>{bottom}{SCRIPT}{alert}</html>")
         return web.Response(text=html, content_type="text/html", status=status)
 
     def form(self, request, action, inner, confirm="", extra=""):
@@ -231,12 +182,15 @@ class Web:
     def _login_form(self, request, message=""):
         setup = not self.db.get("password")
         if setup and request.remote not in ("127.0.0.1", "::1"):
-            return self.page(request, "Einrichtung", "<p>Das Passwort bitte direkt am Alarmhelper-PC festlegen.</p>", 403)
+            return self.page(request, "Einrichtung", "<section><p>Das Passwort bitte direkt am Alarmhelper-PC festlegen.</p></section>",
+                             403, narrow=True)
         hint = "<p>Erster Start: Lege das Admin-Passwort fest (mindestens 8 Zeichen).</p>" if setup else ""
-        link = "<p><a href=/status>Letzten Alarm ohne Anmeldung ansehen</a></p>" if self.cfg["web"]["public_status"] else ""
+        link = ("<p class=hint><a href=/status>Letzten Alarm ohne Anmeldung ansehen</a></p>"
+                if self.cfg["web"]["public_status"] else "")
         return self.page(request, "Passwort festlegen" if setup else "Anmelden", (
-            f"<section>{hint}<form method=post><input type=password name=password required autofocus "
-            f"placeholder=Passwort> <button>Weiter</button></form>{link}</section>"), popup=message)
+            f"<section>{hint}<form method=post><p><input type=password name=password required autofocus "
+            f"placeholder=Passwort autocomplete=current-password></p><button class=big>Weiter</button></form>{link}</section>"),
+            popup=message, narrow=True)
 
     async def login_page(self, request):
         return self._login_form(request)
@@ -277,23 +231,26 @@ class Web:
     # --- Alarme ---
     async def home(self, request):
         groups = self.db.rows("SELECT * FROM grp ORDER BY CAST(number AS INTEGER)")
-        boxes = "".join(f"<label><input type=checkbox name=group value='{g['number']}'> "
+        boxes = "".join(f"<label class=chip><input type=checkbox name=group value='{g['number']}'> "
                         f"{e(g['number'])} {e(g['name'])}</label>" for g in groups)
-        boxes = boxes or "<p>Lege zuerst unter Gruppen und Personen Einträge an.</p>"
+        boxes = boxes or "<p class=hint>Lege zuerst unter Gruppen und Personen Einträge an.</p>"
         trigger = self.form(request, "/trigger", (
-            f"<div>{boxes}</div><textarea name=text rows=3 maxlength=1000 required "
-            "placeholder='Alarmtext, wird vorgelesen'></textarea><button class=big>Alarm auslösen</button>"),
+            f"<p class=hint>Gruppen wählen</p><div class=chips>{boxes}</div>"
+            "<p class=hint>Alarmtext, wird vorgelesen</p>"
+            "<textarea name=text rows=3 maxlength=1000 required></textarea><p><button class=big>Alarm auslösen</button></p>"),
             "Alarm jetzt auslösen?")
-        rows = "".join(
-            f"<tr><td><a href=/alarm/{a['id']}>Alarm {a['id']}</a><td>{when(a['created'])}<td>{e(a['source'])}"
-            f"<td>{e(a['groups'])}<td>{STATUS_ALARM.get(a['status'], a['status'])}<td>{a['yes']} / {a['total']}"
-            for a in self.db.rows(
-                "SELECT a.*, COUNT(r.id) total, COALESCE(SUM(r.status='zugesagt'),0) yes FROM alarm a "
-                "LEFT JOIN recipient r ON r.alarm_id=a.id GROUP BY a.id ORDER BY a.id DESC LIMIT 50"))
+        rows = ""
+        for row in self.db.rows("SELECT id FROM alarm ORDER BY id DESC LIMIT 50"):
+            a = report.view(self.db, self.cfg, row["id"])
+            rows += (f"<tr><td><a href=/alarm/{a['id']}>Alarm {a['id']}</a><td>{when(a['created'])}<td>{e(a['source'])}"
+                     f"<td>{e(a['groups'])}<td>{STATUS_ALARM.get(a['status'], a['status'])}"
+                     f"<td>{a['counts']['yes']} / {a['counts']['total']}")
         delete = self.form(request, "/alarms/delete", "<button>Abgeschlossene und abgebrochene Alarme löschen</button>",
                            "Alle nicht mehr laufenden Alarme endgültig löschen?")
-        return self.page(request, "Alarme", f"<section>{trigger}</section><section><table>"
-                         f"<tr><th>Alarm<th>Zeit<th>Auslöser<th>Gruppen<th>Status<th>Zusagen{rows}</table>{delete}</section>")
+        history = (f"<table><tr><th>Alarm<th>Zeit<th>Auslöser<th>Gruppen<th>Status<th>Zusagen{rows}</table><p></p>{delete}"
+                   if rows else "<p class=hint>Noch keine Alarme.</p>")
+        return self.page(request, "Alarme", f"<section><h2>Neuer Alarm</h2>{trigger}</section>"
+                         f"<section><h2>Verlauf</h2>{history}</section>")
 
     async def trigger(self, request):
         form = await request.post()
@@ -306,8 +263,8 @@ class Web:
 
     def _alarm_view(self, request, title, url, numbers, extra=""):
         head = "<th>Nummer" if numbers else ""
-        body = (f"<section><p id=head></p><p id=text></p><div id=sum></div>{extra}</section>"
-                f"<section><table><thead><tr><th>Name{head}<th>Rückmeldung<th>Versuche<th>Stand</thead>"
+        body = (f"<section><p class=meta id=head></p><p class=lead id=text></p><div id=sum></div>{extra}</section>"
+                f"<section><h2>Rückmeldungen</h2><table><thead><tr><th>Name{head}<th>Rückmeldung<th>Versuche<th>Stand</thead>"
                 "<tbody id=rows></tbody></table></section>"
                 + ALARM_SCRIPT % (script_json(LABELS), script_json(STATUS_ALARM), url))
         return self.page(request, title, body)
@@ -318,20 +275,27 @@ class Web:
             raise web.HTTPNotFound()
         cancel = self.form(request, f"/alarm/{alarm_id}/cancel", "<button>Alarmierung abbrechen</button>",
                            "Wirklich abbrechen?", "id=cancel hidden")
-        return self._alarm_view(request, f"Alarm {alarm_id}", f"/alarm/{alarm_id}/data", True, cancel)
+        download = f"<p><a href=/alarm/{alarm_id}/pdf download>Als PDF herunterladen</a></p>"
+        return self._alarm_view(request, f"Alarm {alarm_id}", f"/alarm/{alarm_id}/data", True, cancel + download)
+
+    async def alarm_pdf(self, request):
+        view = report.view(self.db, self.cfg, int(request.match_info["id"]))
+        if not view:
+            raise web.HTTPNotFound()
+        return web.Response(body=pdf.alarm_report(view), content_type="application/pdf",
+                            headers={"Content-Disposition": f"attachment; filename={pdf.filename(view)}"})
 
     async def public_page(self, request):
-        login = "" if request.get("session") else "<p><a href=/login>Anmelden</a></p>"
-        return self._alarm_view(request, "Letzter Alarm", "/status/data", False, login)
+        return self._alarm_view(request, "Letzter Alarm", "/status/data", False)
 
     async def public_data(self, request):
         """Letzter Alarm ohne Anmeldung: bewusst ohne Rufnummern und ohne Aufnahme."""
         row = self.db.row("SELECT id FROM alarm ORDER BY id DESC LIMIT 1")
         if not row:
             return web.json_response({})
-        view = self.db.alarm_view(row["id"])
-        public = {k: view[k] for k in ("id", "created", "source", "groups", "text", "status")}
-        public["recipients"] = [{k: r[k] for k in ("name", "status", "attempts", "updated", "note")}
+        view = report.view(self.db, self.cfg, row["id"])
+        public = {k: view[k] for k in ("id", "created", "source", "groups", "text", "status", "counts", "etas")}
+        public["recipients"] = [{k: r[k] for k in ("name", "status", "attempts", "updated", "note", "answer", "cat")}
                                 for r in view["recipients"]]
         return web.json_response(public)
 
@@ -345,16 +309,17 @@ class Web:
         person = self.db.row("SELECT * FROM person WHERE id=?", pid) if pid else None
         mine = {m["group_id"] for m in self.db.rows("SELECT group_id FROM member WHERE person_id=?", pid)} if person else set()
         boxes = "".join(
-            f"<label><input type=checkbox name=group value={g['id']} {'checked' if g['id'] in mine else ''}> "
+            f"<label class=chip><input type=checkbox name=group value={g['id']} {'checked' if g['id'] in mine else ''}> "
             f"{e(g['name'])}</label>" for g in self.db.rows("SELECT * FROM grp ORDER BY name"))
         active = "checked" if not person or person["active"] else ""
         test = "checked" if person and person["is_test"] else ""
         edit = self.form(request, "/people", (
             f"<input type=hidden name=id value='{person['id'] if person else ''}'>"
-            f"<input name=name placeholder=Name required value='{e(person['name']) if person else ''}'> "
-            f"<input name=number placeholder=Rufnummer required value='{e(person['number']) if person else ''}'>"
-            f"<div>{boxes}</div><label><input type=checkbox name=active {active}> aktiv</label>"
-            f"<label><input type=checkbox name=test {test}> Testnummer</label><button>Speichern</button>"))
+            f"<p><label>Name<input name=name required value='{e(person['name']) if person else ''}'></label> "
+            f"<label>Rufnummer<input name=number required value='{e(person['number']) if person else ''}'></label></p>"
+            f"<p class=hint>Gruppen</p><div class=chips>{boxes}</div>"
+            f"<p><label><input type=checkbox name=active {active}> aktiv</label>"
+            f"<label><input type=checkbox name=test {test}> Testnummer</label></p><button class=big>Speichern</button>"))
         rows = ""
         for p in self.db.rows("SELECT p.*, group_concat(g.name, ', ') gs FROM person p LEFT JOIN member m ON "
                               "m.person_id=p.id LEFT JOIN grp g ON g.id=m.group_id GROUP BY p.id ORDER BY p.name"):
@@ -365,16 +330,16 @@ class Web:
             if p["opted_out"] and not p["active"]:
                 mark, flags = " class=optout", f" (abgemeldet am {e(p['opted_out'])})"
                 delete = self._reactivate_form(request, p["id"]) + delete
-            rows += (f"<tr{mark}><td><a href=/people/{p['id']}>{e(p['name'])}</a>{flags}<td>{e(p['number'])}"
+            rows += (f"<tr{mark}><td><a href=/people/{p['id']}>{e(p['name'])}</a><small>{flags}</small><td>{e(p['number'])}"
                      f"<td>{e(p['gs'] or '')}<td>{delete}")
         choice = "".join(f"<option value={g['id']}>{e(g['number'])} {e(g['name'])}</option>"
                          for g in self.db.rows("SELECT * FROM grp ORDER BY CAST(number AS INTEGER)"))
         csv_form = self.form(request, "/people/import", (
-            "<p>Export des DRK-Servers oder eigene Datei mit Kopfzeile <code>name;nummer;gruppen;test</code>.</p>"
-            "<p><label>CSV-Datei <input type=file name=file accept='.csv,.txt'></label></p>"
+            "<p class=hint>Export des DRK-Servers oder eigene Datei mit Kopfzeile <code>name;nummer;gruppen;test</code>. "
+            "Vorhandene Personen werden aktualisiert, Gruppen und Testhäkchen bleiben erhalten.</p>"
+            "<p><label>CSV-Datei<input type=file name=file accept='.csv,.txt'></label></p>"
             "<textarea name=csv rows=4 placeholder='oder Inhalt hier einfügen'></textarea>"
-            f"<p><label>Alle zusätzlich in Gruppe <select name=group><option value=''>keine</option>{choice}</select>"
-            "</label></p><p>Vorhandene Personen werden aktualisiert, Gruppen und Testhäkchen bleiben erhalten.</p>"
+            f"<p><label>Alle zusätzlich in Gruppe<select name=group><option value=''>keine</option>{choice}</select></label></p>"
             "<button>Importieren</button>"), extra="enctype=multipart/form-data")
         gone = self.db.rows("SELECT * FROM person WHERE active=0 AND opted_out!='' ORDER BY name")
         opted = "".join(f"<tr class=optout><td>{e(p['name'])}<td>{e(p['number'])}<td>{e(p['opted_out'])}"
@@ -382,9 +347,12 @@ class Web:
         if opted:
             opted = (f"<section><h2>Per Telefon abgemeldet ({len(gone)})</h2><table>"
                      f"<tr><th>Name<th>Nummer<th>Abgemeldet am<th>{opted}</table></section>")
-        return self.page(request, "Personen", f"{opted}<section><h2>{'Bearbeiten' if person else 'Neue Person'}</h2>{edit}"
-                         f"</section><section><table><tr><th>Name<th>Nummer<th>Gruppen<th>{rows}</table></section>"
-                         f"<section><h2>Import</h2>{csv_form}</section>")
+        form = f"<section><h2>{'Bearbeiten' if person else 'Neue Person'}</h2>{edit}</section>"
+        count = self.db.row("SELECT COUNT(*) c FROM person")["c"]
+        people = (f"<section><h2>Alle Personen ({count})</h2><p><input class=wide id=find placeholder='Person suchen' "
+                  f"autocomplete=off></p><table id=list><tr><th>Name<th>Nummer<th>Gruppen<th>{rows}</table></section>")
+        return self.page(request, "Personen", f"{opted}{form}{people}<section><h2>Import</h2>{csv_form}</section>"
+                         if person else f"{opted}{people}{form}<section><h2>Import</h2>{csv_form}</section>")
 
     def _reactivate_form(self, request, person_id):
         return self.form(request, "/people/reactivate",
@@ -424,9 +392,9 @@ class Web:
     async def groups(self, request):
         def fields(g=None):
             return (f"<input type=hidden name=id value='{g['id'] if g else ''}'>"
-                    f"<input name=number size=5 placeholder=Nr required pattern='\\d{{1,4}}' value='{e(g['number']) if g else ''}'> "
-                    f"<input name=name placeholder=Gruppenname required value='{e(g['name']) if g else ''}'> "
-                    f"<input name=divera size=12 placeholder='DIVERA-ID' pattern='\\d*' value='{e(g['divera_id']) if g else ''}'> "
+                    f"<label>Nr<input name=number size=5 required pattern='\\d{{1,4}}' value='{e(g['number']) if g else ''}'></label>"
+                    f"<label>Gruppenname<input name=name required value='{e(g['name']) if g else ''}'></label>"
+                    f"<label>DIVERA-ID<input name=divera size=12 pattern='\\d*' value='{e(g['divera_id']) if g else ''}'></label> "
                     "<button>Speichern</button>")
         rows = ""
         for g in self.db.rows("SELECT g.*, COUNT(m.person_id) n FROM grp g LEFT JOIN member m ON m.group_id=g.id "
@@ -436,8 +404,8 @@ class Web:
             rows += (f"<tr><td>{self.form(request, '/groups', fields(g))}"
                      f"<td><a href=/groups/{g['id']}>Mitglieder ({g['n']})</a><td>{delete}")
         return self.page(request, "Gruppen", f"<section><h2>Neue Gruppe</h2>{self.form(request, '/groups', fields())}"
-                         "<p>Die Nummer tippt ein Anrufer am Telefon ein. Mit der Stern-Taste liest das Telefon alle Gruppen vor.</p></section>"
-                         f"<section><table>{rows}</table></section>")
+                         "<p class=hint>Die Nummer tippt ein Anrufer am Telefon ein. Mit der Stern-Taste liest das Telefon alle Gruppen vor.</p></section>"
+                         f"<section><h2>Alle Gruppen</h2><table><tr><th>Gruppe<th>Mitglieder<th>{rows}</table></section>")
 
     async def save_group(self, request):
         f = await request.post()
@@ -479,8 +447,8 @@ filter.addEventListener('input',()=>{for(const l of document.querySelectorAll('.
 filter.addEventListener('keydown',ev=>{if(ev.key==='Enter')ev.preventDefault();});
 </script>"""
         return self.page(request, f"Gruppe {g['number']} {g['name']}", (
-            f"<p><a href=/groups>Alle Gruppen</a></p><section><h2>Mitglieder ({len(inside)})</h2>"
-            f"<table>{rows}</table></section><section><h2>Hinzufügen</h2>{add}</section>{script}"))
+            f"<p><a href=/groups>&larr; Alle Gruppen</a></p><section><h2>Mitglieder ({len(inside)})</h2>"
+            f"<table><tr><th>Name<th>Nummer<th>{rows}</table></section><section><h2>Hinzufügen</h2>{add}</section>{script}"))
 
     async def group_add(self, request):
         g = self._group(request)
@@ -497,39 +465,77 @@ filter.addEventListener('keydown',ev=>{if(ev.key==='Enter')ev.preventDefault();}
 
     # --- Einstellungen ---
     async def settings_page(self, request):
+        cfg = self.cfg
         password = self.form(request, "/settings/password", (
-            "<input type=password name=old placeholder='Altes Passwort' required> "
-            "<input type=password name=new placeholder='Neues Passwort' required minlength=8> <button>Ändern</button>"))
+            "<div class=fields><label>Altes Passwort<input type=password name=old required autocomplete=current-password></label>"
+            "<label>Neues Passwort<input type=password name=new required minlength=8 autocomplete=new-password></label></div>"
+            "<button>Passwort ändern</button>"))
         token = self.form(request, "/settings/token", "<button>Neuen Token erzeugen</button>",
                           "Scripts mit dem alten Token funktionieren dann nicht mehr. Fortfahren?")
-        sections = "".join(self._section_form(request, name) for name in settings.SECTIONS)
+        error = getattr(self.engine.telephony, "error", "")
+        problem = bool(self.divera and (self.divera.error or self.divera.notice))
+        host = "ganzes lokales Netz" if cfg["web"]["host"] == "0.0.0.0" else "nur dieser PC"
+        panels = [
+            self._panel("telefonanlage", "Telefonanlage", self.engine.telephony.status(),
+                        self._pbx_form(request), bool(error)),
+            self._panel("webserver", "Webserver", f"Port {cfg['web']['port']}, {host}", self._web_form(request)),
+            self._panel("alarmierung", "Alarmierung",
+                        f"{cfg['telephony']['attempts']} Versuche, {cfg['telephony']['max_outbound']} gleichzeitig",
+                        self._section_form(request, "alarmierung")),
+            self._panel("divera", "DIVERA 24/7",
+                        f"Abfrage {'an' if cfg['divera']['poll'] else 'aus'}" + (", Fehler" if problem else ""),
+                        self._section_form(request, "divera") + self._divera_info(request), problem),
+            self._panel("sprache", "Stimme und Ansagen", cfg["tts"]["voice"],
+                        self._section_form(request, "sprache") + "<p class=sub>Ansagetexte</p>"
+                        + self._section_form(request, "ansagen")),
+            self._panel("email", "E-Mail", cfg["mail"]["host"] or "nicht eingerichtet",
+                        self._section_form(request, "email")),
+            self._panel("system", "System und Sicherheit", f"Aufbewahrung {cfg['retention']['days']} Tage",
+                        self._section_form(request, "aufbewahrung")
+                        + f"<p class=sub>API-Token</p><p><code>{e(self.db.api_token())}</code></p>{token}"
+                        + f"<p class=sub>Admin-Passwort</p>{password}"),
+        ]
         return self.page(request, "Einstellungen", (
-            f"{self._pbx_form(request)}{self._web_form(request)}{sections}"
-            f"<section><h2>API-Token</h2><p><code>{e(self.db.api_token())}</code></p>{token}</section>"
-            f"<section><h2>Passwort</h2>{password}</section>"
-            f"<section><p>Gespeichert wird alles in <code>{e(str(self.cfg['data_dir'] / 'config.toml'))}</code>.</p></section>"))
+            "".join(panels) + PANEL_SCRIPT
+            + f"<section><p class=hint>Gespeichert wird alles in <code>{e(str(cfg['data_dir'] / 'config.toml'))}</code>.</p></section>"))
+
+    @staticmethod
+    def _panel(panel_id, title, summary, body, force_open=False):
+        return (f"<details class=panel id={panel_id} {'open' if force_open else ''}><summary><span class=t>{e(title)}</span>"
+                f"<span class=s>{e(str(summary))}</span></summary><div class=body>{body}</div></details>")
+
+    def _field(self, key, label, kind, low, high, value):
+        if kind == "bool":
+            return (f"<label class=check><input type=checkbox name={key} {'checked' if value else ''}> "
+                    f"{e(label)}</label>")
+        if kind == "secret":
+            hint = "gespeichert, leer lassen = unverändert" if value else "noch keines"
+            clear = (f"<label class=check><input type=checkbox name={key}__clear> Gespeichertes löschen</label>"
+                     if value else "")
+            return (f"<div><label>{e(label)}<input type=password name={key} autocomplete=new-password "
+                    f"placeholder='{hint}'></label>{clear}</div>")
+        if kind == "int":
+            return (f"<label>{e(label)}<input type=number name={key} min={low} max={high} required "
+                    f"value='{int(value)}'></label>")
+        text = ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
+        wide = " class=full" if kind in ("https", "prompt", "list") else ""
+        return f"<label{wide}>{e(label)}<input name={key} value='{e(text)}'></label>"
 
     def _section_form(self, request, name):
-        title, section, fields = settings.SECTIONS[name]
-        cfg, inner = self.cfg[section], ""
-        for key, label, kind, low, high in fields:
-            value = cfg[key]
-            if kind == "bool":
-                inner += f"<p><label><input type=checkbox name={key} {'checked' if value else ''}> {e(label)}</label></p>"
-            elif kind == "secret":
-                hint = "gespeichert, leer lassen = unverändert" if value else "noch keines"
-                clear = f" <label><input type=checkbox name={key}__clear> Gespeichertes löschen</label>" if value else ""
-                inner += (f"<p><label>{e(label)}<br><input type=password name={key} size=40 autocomplete=new-password "
-                          f"placeholder='{hint}'></label>{clear}</p>")
-            elif kind == "int":
-                inner += (f"<p><label>{e(label)}<br><input type=number name={key} min={low} max={high} required "
-                          f"value='{int(value)}'></label></p>")
-            else:
-                text = ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
-                inner += f"<p><label style=display:block>{e(label)}<br><input class=wide name={key} value='{e(text)}'></label></p>"
-        info = self._divera_info() if name == "divera" else ""
-        form = self.form(request, f"/settings/{name}", inner + "<button>Speichern</button>")
-        return f"<section id={name}><h2>{e(title)}</h2>{info}{form}</section>"
+        _, section, fields = settings.SECTIONS[name]
+        by_key = {field[0]: field for field in fields}
+        groups = [(title, [by_key.pop(key) for key in keys if key in by_key])
+                  for title, keys in settings.GROUPS.get(name, [])]
+        groups.append(("", list(by_key.values())))  # nichts geht verloren, wenn ein Feld neu dazukommt
+        inner = ""
+        for title, members in groups:
+            if members:
+                inner += f"<p class=sub>{e(title)}</p>" if title else ""
+                inner += ("<div class=fields>" + "".join(
+                    self._field(key, label, kind, low, high, self.cfg[section][key])
+                    for key, label, kind, low, high in members) + "</div>")
+        button = "Ansagen speichern" if name == "ansagen" else "Speichern"
+        return self.form(request, f"/settings/{name}", inner + f"<button>{button}</button>")
 
     async def save_settings(self, request):
         name = request.match_info["section"]
@@ -565,28 +571,28 @@ filter.addEventListener('keydown',ev=>{if(ev.key==='Enter')ev.preventDefault();}
         ari, sip, tel = self.cfg["ari"], self.cfg["sip"], self.cfg["telephony"]
 
         def field(label, name, value, extra=""):
-            return f"<p><label>{label}<br><input name={name} size=40 value='{e(str(value))}' {extra}></label></p>"
+            return f"<label>{label}<input name={name} value='{e(str(value))}' {extra}></label>"
 
         def secret(label, name, value):
             hint = "gespeichert, leer lassen = unverändert" if value else "noch keines"
-            return (f"<p><label>{label}<br><input type=password name={name} size=40 autocomplete=new-password "
-                    f"placeholder='{hint}'></label></p>")
+            return (f"<label>{label}<input type=password name={name} autocomplete=new-password "
+                    f"placeholder='{hint}'></label>")
 
         options = "".join(f"<option value={v} {'selected' if tel['mode'] == v else ''}>{t}</option>" for v, t in
                           (("sim", "Simulation (keine Anrufe)"), ("ari", "Echtbetrieb über ARI (REST API)"),
                            ("sip", "Echtbetrieb über SIP-Nebenstelle (noch nicht mit echter Anlage erprobt)")))
         error = getattr(self.engine.telephony, "error", "")
         form = self.form(request, "/settings/pbx", (
-            f"<p><label>Betriebsart<br><select name=mode id=mode>{options}</select></label></p>"
-            f"<p><label><input type=checkbox name=test_only {'checked' if tel['test_only'] else ''}> "
-            "Testbetrieb: nur Personen mit Häkchen Testnummer anrufen</label></p>"
-            "<div id=ari>"
+            f"<div class=fields><label>Betriebsart<select name=mode id=mode>{options}</select></label>"
+            f"<label class=check><input type=checkbox name=test_only {'checked' if tel['test_only'] else ''}> "
+            "Testbetrieb: nur Personen mit Häkchen Testnummer anrufen</label></div>"
+            "<div class=fields id=ari>"
             + field("ARI-Adresse der FreePBX", "url", ari["url"])
             + field("ARI-Benutzer", "user", ari["user"])
             + secret("ARI-Passwort", "password", ari["password"])
             + field("Absenderkennung (optional)", "caller_id", ari["caller_id"])
             + field("Wählweg", "endpoint", ari["endpoint"])
-            + "</div><div id=sip>"
+            + "</div><div class=fields id=sip>"
             + field("SIP-Server (IP der FreePBX)", "sip_server", sip["server"])
             + field("SIP-Port", "sip_port", sip["port"])
             + field("Nebenstelle", "sip_user", sip["user"])
@@ -601,8 +607,7 @@ const show=()=>{for(const id of ['ari','sip'])document.getElementById(id).hidden
 mode.addEventListener('change',show); show();
 </script>"""
         hint = f"<p class=error>Verbindungsfehler: {e(error)}</p>" if error else ""
-        return (f"<section><h2>Telefonanlage</h2><p>{e(self.engine.telephony.status())}</p>{hint}{form}</section>"
-                + script)
+        return hint + form + script
 
     async def save_pbx(self, request):
         f = await request.post()
@@ -644,17 +649,16 @@ mode.addEventListener('change',show); show();
         hosts.setdefault(cfg["host"], cfg["host"])
         options = "".join(f"<option value='{e(h)}' {'selected' if h == cfg['host'] else ''}>{e(label)}</option>"
                           for h, label in hosts.items())
-        form = self.form(request, "/settings/web", (
-            f"<p><label>Erreichbar für <select name=host>{options}</select></label>"
-            f"<label>Port <input name=port type=number min=1 max=65535 required value='{int(cfg['port'])}'></label></p>"
-            "<p><label>Adresse, unter der die FreePBX diesen PC erreicht<br>"
-            f"<input name=public_url size=40 required value='{e(cfg['public_url'])}'></label></p>"
+        return self.form(request, "/settings/web", (
+            f"<div class=fields><label>Erreichbar für<select name=host>{options}</select></label>"
+            f"<label>Port<input name=port type=number min=1 max=65535 required value='{int(cfg['port'])}'></label>"
+            "<label class=full>Adresse, unter der die FreePBX diesen PC erreicht"
+            f"<input name=public_url required value='{e(cfg['public_url'])}'></label>"
             "<input type=hidden name=public_status_shown value=1>"
-            f"<p><label><input type=checkbox name=public_status {'checked' if cfg['public_status'] else ''}> "
-            "Letzten Alarm ohne Anmeldung anzeigen (Alarmtext samt Adresse, Namen und Rückmeldungen, keine Nummern)</label></p>"
+            f"<label class='check full'><input type=checkbox name=public_status {'checked' if cfg['public_status'] else ''}> "
+            "Letzten Alarm ohne Anmeldung anzeigen (Alarmtext samt Adresse, Namen und Rückmeldungen, keine Nummern)</label></div>"
             "<button>Speichern und übernehmen</button>"),
             "Webserver jetzt umstellen? Bei \"Nur dieser PC\" ist die Seite von anderen Geräten nicht mehr erreichbar.")
-        return f"<section><h2>Webserver</h2>{form}</section>"
 
     async def save_web(self, request):
         f = await request.post()
@@ -682,7 +686,7 @@ mode.addEventListener('change',show); show();
         return self.page(request, "Gespeichert", f"<section><p>Weiter unter <a href='{e(link)}'>{e(link)}</a></p></section>{go}",
                          popup=f"Gespeichert. Die Seite ist jetzt unter {link} erreichbar.")
 
-    def _divera_info(self):
+    def _divera_info(self, request):
         if not self.divera:
             return ""
         cfg = self.cfg["divera"]
@@ -699,12 +703,53 @@ mode.addEventListener('change',show); show();
         if self.divera.error:
             lines.append(f"<span class=error>{e(self.divera.error)}</span>")
         info = "".join(f"<p>{x}</p>" for x in lines)
+        if cfg["accesskey"]:
+            checked = self.db.get("divera_checked")
+            info += self.form(request, "/divera/refresh", (
+                "<p class=sub>Personen und Status</p>"
+                f"<p class=hint>Namensabgleich zuletzt: {when(float(checked)) if checked else 'noch nie'}</p>"
+                "<p><button>Namen jetzt neu abgleichen</button></p>"))
+        info += self._mapping_form(request)
         missing = [n for n in (self.db.get("divera_unmatched") or "").split("\n") if n]
         if missing:
             info += (f"<details><summary>{len(missing)} Personen ohne passenden Namen in DIVERA "
                      "(werden immer angerufen)</summary><ul>" + "".join(f"<li>{e(n)}</li>" for n in missing)
                      + "</ul></details>")
         return info
+
+    def _mapping_form(self, request):
+        names = json.loads(self.db.get("divera_statuses") or "[]")
+        if not names:
+            return ("<p class=hint>Die DIVERA-Status erscheinen hier nach dem ersten Abgleich. "
+                    "Dann legst du fest, was jeder zählt.</p>")
+        chosen = report.mapping(self.db)
+        rows = ""
+        for i, name in enumerate(names):
+            current = chosen.get(name) or report.default_choice(name)
+            options = "".join(f"<option value={v} {'selected' if v == current else ''}>{t}</option>"
+                              for v, t in report.CHOICES.items())
+            rows += (f"<label>{e(name)}<input type=hidden name=name_{i} value='{e(name)}'>"
+                     f"<select name=choice_{i}>{options}</select></label>")
+        return self.form(request, "/divera/mapping",
+                         f"<p class=sub>So zählen die DIVERA-Antworten</p><div class=fields>{rows}</div><button>Zuordnung speichern</button>")
+
+    async def save_mapping(self, request):
+        f = await request.post()
+        chosen, i = {}, 0
+        while f"name_{i}" in f:
+            choice = str(f.get(f"choice_{i}", ""))
+            if choice in report.CHOICES:
+                chosen[str(f[f"name_{i}"])] = choice
+            i += 1
+        self.db.set("divera_mapping", json.dumps(chosen, ensure_ascii=False))
+        return self.back(request, "Gespeichert.", "/settings")
+
+    async def refresh_divera(self, request):
+        if not self.divera:
+            raise web.HTTPNotFound()
+        total, missing = await self.divera.refresh_names()
+        return self.back(request, f"Abgeglichen: {total} Personen in DIVERA, {missing} eigene ohne passenden Namen.",
+                         "/settings")
 
     async def change_password(self, request):
         f = await request.post()
@@ -732,7 +777,7 @@ mode.addEventListener('change',show); show();
         return web.json_response({"id": alarm_id}, status=201)
 
     async def api_status(self, request):
-        view = self.db.alarm_view(int(request.match_info["id"]))
+        view = report.view(self.db, self.cfg, int(request.match_info["id"]))
         if not view:
             return web.json_response({"error": "unbekannt"}, status=404)
         view.pop("recording")

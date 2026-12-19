@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS member(
   PRIMARY KEY(person_id, group_id));
 CREATE TABLE IF NOT EXISTS alarm(
   id INTEGER PRIMARY KEY, created REAL NOT NULL, finished REAL, source TEXT NOT NULL,
-  groups TEXT NOT NULL, text TEXT, recording TEXT, status TEXT NOT NULL);
+  groups TEXT NOT NULL, text TEXT, recording TEXT, status TEXT NOT NULL,
+  divera_ref TEXT NOT NULL DEFAULT '', report_due TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS recipient(
   id INTEGER PRIMARY KEY, alarm_id INTEGER NOT NULL REFERENCES alarm(id) ON DELETE CASCADE,
   name TEXT NOT NULL, number TEXT NOT NULL, status TEXT NOT NULL,
@@ -46,7 +47,8 @@ class Database:
         self.con.execute("PRAGMA foreign_keys=ON")
         self.con.executescript(SCHEMA)
         # Bestehende Datenbanken um später hinzugekommene Spalten ergänzen.
-        for table, column in (("grp", "divera_id"), ("recipient", "note"), ("person", "opted_out")):
+        for table, column in (("grp", "divera_id"), ("recipient", "note"), ("person", "opted_out"),
+                              ("alarm", "divera_ref"), ("alarm", "report_due")):
             if column not in [r["name"] for r in self.con.execute(f"PRAGMA table_info({table})")]:
                 self.con.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 

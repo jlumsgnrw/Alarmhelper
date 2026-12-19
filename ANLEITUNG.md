@@ -156,7 +156,13 @@ Abgemeldete Personen werden inaktiv, stehen unter **Personen** oben in Rot und l
 - **E-Mail:** Zusammenfassung nach Abschluss, wenn eingerichtet.
 - **Löschen:** Der Knopf unter der Liste entfernt alle Alarme, die nicht mehr laufen.
 
-Die Spalte „Zusagen“ zählt nur die Zusagen per Telefontaste, nicht die Antworten aus DIVERA.
+Zusagen stehen oben (nach Eintreffzeit, dann per Telefon), darunter Offene und nicht Erreichte, unten die Absagen.
+
+### PDF und E-Mail
+
+Auf der Alarmseite gibt es **Als PDF herunterladen**. Dasselbe PDF hängt an der E-Mail. Es enthält keine Rufnummern.
+
+Bei DIVERA-Alarmen geht die E-Mail erst einige Minuten nach den Anrufen raus (Standard 10), damit spätere DIVERA-Antworten mitzählen. Solange aktualisiert sich die Alarmseite.
 
 ## 6. DIVERA 24/7
 
@@ -176,11 +182,16 @@ Bereits vorhandene Alarme werden beim ersten Start nicht ausgelöst. Ein Testala
 Standardmäßig wartet der Alarmhelper nach einem DIVERA-Alarm **3 Minuten** und ruft dann nur die an, die in DIVERA noch nicht geantwortet haben. Vor jedem weiteren Versuch fragt er erneut. Auf der Alarmseite steht der DIVERA-Status der anderen.
 
 - Zugeordnet wird über **Vor- und Nachname**. Wer nicht zugeordnet werden kann, wird immer angerufen; die Namen stehen in den Einstellungen.
+- Die Liste wird täglich, beim Start und bei jedem DIVERA-Alarm neu berechnet. Nach Änderungen in DIVERA: *Einstellungen → DIVERA 24/7 → Namen jetzt neu abgleichen*. Dabei wird niemand angerufen.
 - Ist DIVERA nicht erreichbar oder liefert keine Rückmeldungen, werden **alle** angerufen.
 - **Während der Wartezeit den Dienst nicht neu starten**, sonst entfallen die Anrufe dieses Alarms.
 - Ein- und ausschalten und die Wartezeit: *Einstellungen → DIVERA 24/7*.
 
 `divera-pruefen.ps1` (als Administrator) zeigt den Aufbau der DIVERA-Antworten ohne Namen und Schlüssel, falls die Zuordnung Probleme macht.
+
+### DIVERA-Antworten mitzählen
+
+*Einstellungen → DIVERA 24/7*: Mit **DIVERA-Antworten in Statistik, E-Mail und PDF mitzählen** (Standard: an) zählen sie bei „kommen“ und „kommen nicht“. Darunter legst du für jeden DIVERA-Status fest: *kommt*, *kommt nicht* oder *nicht zählen*. Die Status erscheinen nach **Namen jetzt neu abgleichen**. Die Eintreffzeit wird aus dem Statusnamen gelesen („15 Min“, „1 Stunde“).
 
 ### Webhook statt Abfrage
 
@@ -194,17 +205,17 @@ Nur den Webhook-Port freigeben, nie den Port der Weboberfläche. Die Adresse ent
 
 Alles wird im Browser unter **Einstellungen** geändert und wirkt ohne Neustart.
 
-| Abschnitt | Inhalt |
+Die Kategorien sind eingeklappt und zeigen ihren Stand in der Überschriftzeile; ein Klick öffnet sie.
+
+| Kategorie | Inhalt |
 |---|---|
 | Telefonanlage | Betriebsart, Testbetrieb, ARI- oder SIP-Zugang |
 | Webserver | Erreichbarkeit, Port, Adresse für die FreePBX, öffentliche Anzeige |
-| Alarmierung | Versuche, Pausen, Klingeldauer, gleichzeitige Gespräche, Anrufe pro Sekunde |
-| DIVERA 24/7 | Abfrage, Webhook, Wartezeit |
-| Sprachausgabe | Edge-Stimme, Wartezeit bis zur Windows-Stimme |
+| Alarmierung | Versuche, Pausen, Klingeldauer, gleichzeitige Gespräche |
+| DIVERA 24/7 | Abfrage, Anrufe, Auswertung und E-Mail, Webhook, Namensabgleich, Statuszuordnung |
+| Stimme und Ansagen | Edge-Stimme und alle gesprochenen Texte |
 | E-Mail | SMTP-Server, Zugang, Empfänger |
-| Aufbewahrung | Löschfrist (Standard 90 Tage) |
-| Ansagen | alle gesprochenen Texte |
-| API-Token, Passwort | neu erzeugen beziehungsweise ändern |
+| System und Sicherheit | Löschfrist (Standard 90 Tage), API-Token, Admin-Passwort |
 
 Die Edge-Stimme braucht Internet, der gesprochene Text geht dabei an Microsoft. Fällt sie aus, spricht die Windows-Stimme. Das E-Mail-Passwort und der Accesskey stehen unverschlüsselt in der Einstellungsdatei, nimm für E-Mail ein eigenes App-Passwort.
 

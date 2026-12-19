@@ -22,7 +22,8 @@ Telefonische Alarmierung von Einsatzkräften: Der Alarmhelper ruft möglichst sc
 **Überblick**
 - Live-Anzeige der Rückmeldungen,
 - Anzeige des letzten Alarms ohne Anmeldung (ohne Rufnummern),
-- Zusammenfassung per E-Mail.
+- Zusammenfassung per E-Mail mit PDF-Bericht, den man auch herunterladen kann,
+- Zusagen oben, sortiert nach Eintreffzeit; DIVERA-Antworten zählen auf Wunsch mit.
 
 **Verwaltung im Browser**
 - Personen und Gruppen, Import des DRK-Server-Exports,

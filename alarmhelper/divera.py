@@ -7,6 +7,7 @@ import asyncio
 import email.utils
 import hashlib
 import hmac
+import json
 import logging
 import re
 import time
@@ -90,21 +91,16 @@ class Answers:
             if done is None:
                 raise ValueError("DIVERA liefert für diesen Alarm keine Rückmeldungen")
             cluster = (await self.divera.fetch("pull/all"))["data"]["cluster"]
-            people, statuses = cluster["consumer"], cluster.get("status") or {}
-            by_name = {}
-            for ucr, person in people.items():
-                full = f"{person.get('firstname', '')} {person.get('lastname', '')}"
-                by_name.setdefault(name_key(full), set()).add(str(ucr))
-            missing = [p["name"] for p in self.divera.db.rows("SELECT name FROM person WHERE active=1 ORDER BY name")
-                       if name_key(p["name"]) not in by_name]
-            self.divera.db.set("divera_unmatched", "\n".join(missing))
+            statuses = cluster.get("status") or {}
+            self.divera.remember_statuses(statuses)
+            by_name = self.divera.compare_names(cluster["consumer"])
             # Bei Namensvettern in DIVERA müssen alle geantwortet haben.
             return {key: (statuses.get(done[min(ids)]) or {}).get("name") or "geantwortet"
                     for key, ids in by_name.items() if key and ids <= done.keys()}
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            self.divera.error = "Rückmeldungen nicht abrufbar, es werden alle angerufen: " + self.divera.redact(e)
+            self.divera.error = "Rückmeldungen aus DIVERA nicht abrufbar: " + self.divera.redact(e)
             log.error(self.divera.error)
             return {}
 
@@ -145,6 +141,53 @@ class Divera:
         if self.hook:
             await self.hook.cleanup()
         self.poller = self.hook = None
+
+    def compare_names(self, people: dict) -> dict:
+        """Gleicht die DIVERA-Personen mit den eigenen ab und merkt sich, wer keinen Treffer hat."""
+        by_name = {}
+        for ucr, person in people.items():
+            full = f"{person.get('firstname', '')} {person.get('lastname', '')}"
+            by_name.setdefault(name_key(full), set()).add(str(ucr))
+        missing = [p["name"] for p in self.db.rows("SELECT name FROM person WHERE active=1 ORDER BY name")
+                   if name_key(p["name"]) not in by_name]
+        self.db.set("divera_unmatched", "\n".join(missing))
+        self.db.set("divera_checked", str(time.time()))
+        return by_name
+
+    async def refresh_names(self):
+        """Abgleich ohne Alarm. Liefert (Personen in DIVERA, eigene ohne Treffer)."""
+        if not self.cfg["accesskey"]:
+            raise ValueError("Es ist kein DIVERA-Accesskey eingetragen.")
+        try:
+            cluster = (await self.fetch("pull/all"))["data"]["cluster"]
+            people = cluster["consumer"]
+            self.remember_statuses(cluster.get("status") or {})
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            raise ValueError("DIVERA-Abgleich fehlgeschlagen: " + self.redact(e)) from None
+        self.compare_names(people)
+        return len(people), len([n for n in (self.db.get("divera_unmatched") or "").split("\n") if n])
+
+    def remember_statuses(self, statuses: dict):
+        """Merkt sich die bei Alarmen wählbaren Status für die Zuordnung in den Einstellungen."""
+        chosen = [s for s in statuses.values() if isinstance(s, dict) and s.get("name") and s.get("show_on_alarm")]
+        chosen = chosen or [s for s in statuses.values() if isinstance(s, dict) and s.get("name")]
+        if chosen:
+            chosen.sort(key=lambda s: s.get("sorting") or 0)
+            self.db.set("divera_statuses", json.dumps([s["name"] for s in chosen], ensure_ascii=False))
+
+    async def update_answers(self, alarm_id: int):
+        """Trägt nach den Anrufen die aktuellen DIVERA-Antworten ein. Telefonantworten haben Vorrang."""
+        row = self.db.row("SELECT divera_ref FROM alarm WHERE id=?", alarm_id)
+        if not row or not row["divera_ref"] or not self.cfg["accesskey"]:
+            return
+        answers = Answers(self, row["divera_ref"], max_age=600)  # nur eine Abfrage für alle
+        for person in self.db.rows("SELECT id, name, status, note FROM recipient WHERE alarm_id=? AND status NOT IN "
+                                   "('zugesagt','abgesagt','abgemeldet','uebersprungen')", alarm_id):
+            answer = await answers(person["name"])
+            if answer and (person["status"], person["note"]) != ("divera_antwort", answer):
+                self.db.set_recipient(person["id"], "divera_antwort", note=answer)
 
     def secret(self) -> str:
         if not self.db.get("divera_secret"):
@@ -192,7 +235,7 @@ class Divera:
             delay, answered = self.cfg["wait_minutes"] * 60, Answers(self, alarm["id"])
         try:
             alarm_id = self.engine.trigger(self.groups_for(alarm), "DIVERA", text=spoken_text(alarm),
-                                           delay=delay, answered=answered)
+                                           delay=delay, answered=answered, divera_ref=alarm.get("id") or "")
         except ValueError as e:
             self.notice = (f"{time.strftime('%d.%m. %H:%M')}: Alarm '{alarm.get('title', '')}' nicht ausgelöst: {e}")
             log.error(self.notice)

@@ -19,7 +19,7 @@ from .web import Web
 log = logging.getLogger("alarmhelper")
 
 
-async def cleanup_once(engine):
+async def cleanup_once(engine, divera=None):
     """Jeder Schritt für sich: eine nicht erreichbare Anlage darf die übrigen nicht verhindern."""
     limit = time.time() - engine.cfg["retention"]["days"] * 86400
 
@@ -31,22 +31,27 @@ async def cleanup_once(engine):
             if path.suffix in (".wav", ".tmp", ".part") and path.stat().st_mtime < limit:
                 path.unlink()
 
+    async def compare_names():
+        if divera and divera.cfg["accesskey"]:
+            await divera.refresh_names()
+
     # Zuerst die Ansagen: sie werden für den nächsten Alarm gebraucht.
     for name, step in (("Ansagen vorbereiten", engine.audio.prepare),
                        ("alte Alarme löschen", lambda: engine.delete_finished(older_than=limit)),
                        ("verwaiste Aufnahmen löschen", engine.sweep_recordings),
                        ("DIVERA-Merkliste kürzen", forget_divera),
-                       ("alte Dateien löschen", old_files)):
+                       ("alte Dateien löschen", old_files),
+                       ("DIVERA-Namen abgleichen", compare_names)):
         try:
             await step()
         except Exception:
             log.exception("Aufräumen: %s fehlgeschlagen", name)
 
 
-async def cleanup(engine):
+async def cleanup(engine, divera=None):
     """Löscht täglich alles, was älter als die Aufbewahrungsfrist ist."""
     while True:
-        await cleanup_once(engine)
+        await cleanup_once(engine, divera)
         await asyncio.sleep(86400)
 
 
@@ -66,6 +71,7 @@ async def main():
     telephony.on_incoming = menu.handle
 
     divera = Divera(engine)
+    engine.update_answers = divera.update_answers
     server = WebServer()
     try:
         await server.start(Web(engine, divera, server, menu).app(), cfg["web"]["host"], cfg["web"]["port"])
@@ -79,9 +85,11 @@ async def main():
     await telephony.start()
     await divera.start()
     log.info("Weboberfläche: http://127.0.0.1:%s  (%s)", cfg["web"]["port"], telephony.status())
+    reports = asyncio.create_task(engine.report_loop())
     try:
-        await cleanup(engine)
+        await cleanup(engine, divera)
     finally:
+        reports.cancel()
         await divera.stop()
         await engine.telephony.close()  # kann in den Einstellungen getauscht worden sein
         await server.stop()
